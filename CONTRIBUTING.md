@@ -113,3 +113,5 @@ matching the declarations, declared key hosts, every prefix routed by `read`, 0 
 fake key that never leaks. Code must run on Python >= 3.9 (standard library only). Tests must not create anything inside the
 skill directory.
 Setting `gateway.fetch`, `gateway.STATE`, `gateway.piste_http` or `gateway._PISTE_OPENER` in a test reaches every source module.
+
+The optional mechanism survey (`mechanisms/`) has its own offline tests, kept on the development tree like the rest of the suite.

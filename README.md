@@ -9,7 +9,7 @@ plus a template to add one.
 **This repository is the product and the source of truth.** It is what a user installs; nothing else is needed.
 The benches that measured it are not part of this repository and are not required to use the skill.
 
-Status: v0.6.31, research preview. Measured on small private benches (3 to 50 cases); no public benchmark yet; see
+Status: v0.7.0, research preview. Measured on small private benches (3 to 50 cases); no public benchmark yet; see
 "What is measured, what is not" below and CHANGELOG.md.
 
 ## In two minutes
@@ -408,6 +408,12 @@ Existing `read` journal receipts still deduplicate candidates, including
 receipts using the former pool and engine names; `read-batch` receipts alone do not. The administrative
 courts engine is `administrative-justice` (`search-administrative-justice`); the
 upstream service domain and request fields keep their required spelling.
+
+Version 0.7.0 embeds an experimental, optional [mechanism survey](mechanisms/SKILL.md),
+only on an explicit request to survey a topic's reusable mechanisms. It starts
+from open-source code, supplements it with papers and talks, and delivers fact
+classes with checked excerpts. Expect hours and dozens of budgeted agent
+missions; missing access is announced and recorded in Source coverage.
 
 ## Attribution
 

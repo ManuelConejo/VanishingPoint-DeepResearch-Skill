@@ -28,3 +28,9 @@ Entries before v0.6.28 are in the git history of this file (complete up to v0.6.
 - Removed the temporary transition scripts `tools/read_possibles.py` and `frontier/tools/tournoi.py` added in v0.6.29: use `tools/read_candidates.py` and `frontier/tools/tournament.py`. The input aliases (old command, engine, configuration keys, column names, saved state files) are unchanged.
 - Removed the example run `examples/report-cs-ai/`; the capsule template and the local-documents source example stay.
 - This changelog keeps v0.6.28 and later; a configuration note no longer names an internal run.
+
+## v0.7.0 - 2026-12-07 - optional mechanism survey
+
+- New optional mode, on explicit request only: `mechanisms/` surveys the reusable mechanisms of a topic, from open-source code first, then papers and talks, in twelve steps, and delivers them by fact class with checked excerpts (no ranks). Experimental.
+- It reuses VP key resolution, the key broker and the start announcement; missing access, service locks and a computed Source coverage block are recorded and checked again at final assembly.
+- Standard library only; existing VP modes are unchanged. Its tests are kept on the development tree, like the rest of the suite.

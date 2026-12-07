@@ -146,3 +146,16 @@ No new key. A follow-up (`tools/followup.py`) uses the same gateway, keys and `V
 linked: an answer already fetched is not requested again. `tools/resume.py` reads the run's files only (no network, no key) and the
 resumed run keeps the same gateway counter. The command-line tools not used by the skill by default (`summary.py`, `progress.py`,
 `parse_date.py`, `new_run.py`, `cost.py`, `report_lang.py`) need no key and no network.
+
+## Mechanism survey
+
+The optional `mechanisms/` mode uses the code and cs-ai plugin keys, the same
+`code_sources.key()` / `read_token()` rule and the active `VP_KEY_BROKER`. It has
+no separate key variables or key options. GitHub content search without
+`VP_GITHUB_TOKEN` is skipped; keyless search remains available. Missing
+`OPENALEX_KEY` degrades paper access and is recorded by name. Persistent
+per-service locks stop calls after refusals. The initial announcement includes
+git, the host's contradictor families and declared agent network, sub-agents
+and web search. The delivered index carries computed Source coverage and
+free-registration suggestions. The paper database keeps its own contract and
+does not use the VP gateway in this version.
