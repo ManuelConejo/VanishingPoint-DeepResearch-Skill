@@ -22,12 +22,14 @@ All writes are confined to --work (default cwd); run python3 -I; outputs must be
 import argparse
 import json
 import hashlib
+import os
 import datetime
 from pathlib import Path
 import random
 import re
 import shlex
 import sys
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _workspace import Refusal, Workspace, file_guard
@@ -574,6 +576,8 @@ def start_batch(registry, private, public, known, work, maximum=262144, seed=0, 
     if gap:
         known_text = registered_baseline(known, work)['answer']
         if base_plan is None: raise Refusal('Gap Chase batch requires --base-plan for partial delivery')
+        checked_plan, _ = root_plan(base_plan, work)
+        validate_reinforcements(reinforcements, checked_plan)
     if score_controls is None:
         # Exact familiar material is certainly not absent. Novel labels cannot
         # establish semantic novelty: baseline paraphrases may cover them.
@@ -650,8 +654,7 @@ def _batch_render(state, private, work):
     result['budget'] = budget.summary(fs.json(Path(work) / marker['ledger']))
     version = len(state.get('reports', [])) + 1
     dest = private / ('report-' + str(version))
-    fs.save(dest.with_suffix('.json'), result)
-    fs.write(dest.with_suffix('.md'), markdown(result))
+    deliver(result, dest.with_suffix('.json'), work, dest.with_suffix('.md'))
     state.setdefault('reports', []).append(str(fs.relative(dest.with_suffix('.md'))))
 
 
@@ -851,6 +854,7 @@ def capture(answer, prompt, output, ledger, call, work, provenance, gap_id=None,
             prompt=fs.read(prompt).decode('utf-8'), timestamp=now,
             round_started=min(c['started'] for c in state['calls'].values() if c['round'] == reservation['round']),
             round=reservation['round'], provenance=provenance, gap_id=gap_id, root=root)
+        value['answer_sha256'] = hashlib.sha256(value['answer'].encode('utf-8')).hexdigest()
         fs.save(output, value)
         state.setdefault('baselines', {})[str(fs.relative(output))] = dict(sha256=fingerprint(value), call=call, gap_id=gap_id, root=root)
         fs.save(ledger, state, replace=True)
@@ -875,6 +879,74 @@ def order(baseline, work):
     return dict(status='order violated' if early else 'baseline before network', early_requests=len(early))
 
 
+
+def root_plan(plan, work):
+    """Check delivered text against the registered, unedited root answer."""
+    fs = Workspace(work)
+    marker = fs.json(Path(work) / '.mechanisms-session.json')
+    state = fs.json(Path(work) / marker['ledger'])
+    roots = [registered_baseline(Path(work) / path, work)
+             for path, entry in state.get('baselines', {}).items() if entry.get('root')]
+    if len(roots) != 1 or not isinstance(plan, dict) or plan.get('root_baseline_sha256') != fingerprint(roots[0]):
+        raise Refusal('base plan requires the registered root baseline fingerprint')
+    root = roots[0]
+    expected = hashlib.sha256(root['answer'].encode('utf-8')).hexdigest()
+    if (not isinstance(plan.get('text'), str)
+            or hashlib.sha256(plan['text'].encode('utf-8')).hexdigest() != expected
+            or root.get('answer_sha256', expected) != expected
+            or plan.get('text_sha256', expected) != expected):
+        raise Refusal('base plan text fingerprint differs from the captured root answer')
+    # Only explicit heading lines identify sections; repeated titles are ambiguous.
+    titles = []
+    fence = None
+    for line in root['answer'].lstrip('\ufeff').splitlines():
+        line = line.strip()
+        marker = re.match(r'^(`{3,}|~{3,})', line)
+        if marker:
+            if fence is None: fence = marker[1]
+            elif line[0] == fence[0] and len(marker[1]) >= len(fence): fence = None
+            continue
+        if fence is not None: continue
+        heading = re.fullmatch(r'#{1,6} +(.+?)', line)
+        numbered = re.fullmatch(r'\d+[.)] +(.+)', line)
+        bold = re.fullmatch(r'\*\*(.+)\*\*|__(.+)__', line)
+        if heading:
+            title = re.sub(r' +#+$', '', heading[1]).strip()
+        elif numbered:
+            title = numbered[1]
+        elif bold:
+            title = bold[1] or bold[2]
+        else: continue
+        title = re.sub(r'^\*\*(.+)\*\*$|^__(.+)__$', lambda m: m[1] or m[2], title)
+        titles.append(title)
+    parts = plan.get('parts')
+    if (not isinstance(parts, list) or not parts
+            or not all(isinstance(p, dict) and isinstance(p.get('id'), str) and p['id'].strip()
+                       and isinstance(p.get('title'), str) and titles.count(p['title']) == 1 for p in parts)
+            or len({p['id'] for p in parts}) != len(parts)
+            or len({p['title'] for p in parts}) != len(parts)):
+        raise Refusal('Gap Chase delivery requires an intact root base plan with unique parts and exact section titles')
+    return dict(root_problem=root['prompt'], root_baseline_sha256=fingerprint(root),
+                text=root['answer'], text_sha256=expected, parts=[dict(id=p['id'], title=p['title']) for p in parts]), root
+
+
+def validate_reinforcements(reinforcements, plan):
+    """Check every supplied entry before dispatch, including currently unproven rows."""
+    if reinforcements is None: return
+    if not isinstance(reinforcements, dict):
+        raise Refusal('reinforcements must be a JSON object')
+    fields = {'part', 'gap', 'trigger', 'control', 'on_failure'}
+    parts = {p['id'] for p in plan['parts']}
+    for identifier, links in reinforcements.items():
+        if (not isinstance(identifier, str) or not identifier.strip()
+                or not isinstance(links, list) or len(links) != 1
+                or not all(isinstance(link, dict) and set(link) == fields
+                    and all(isinstance(link[k], str) and link[k].strip() and len(link[k]) <= 300
+                            and not any(c in link[k] for c in '\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029') for k in fields)
+                    and link['part'] in parts for link in links)):
+            raise Refusal('each reinforcement needs one localized modification: part, gap, trigger, control, on_failure; known part, 1–300 characters per field, no line separators')
+
+
 def render(rows, scores, work, counted=(), profile='design', omissions=(), minimum=10, base_plan=None, reinforcements=None, baselines=(), budget_cut=False, registry=None):
     """Deterministic view from the last append-only correction of each row."""
     fs = Workspace(work)
@@ -885,19 +957,13 @@ def render(rows, scores, work, counted=(), profile='design', omissions=(), minim
         if set(omission) != {'stage', 'reason', 'missing'} or not all(isinstance(v, str) and v.strip() for v in omission.values()):
             raise Refusal('omitted stages need stage, reason and missing work')
     all_baselines = [checked_baseline(b, work) for b in list(baselines) + [r['baseline'] for r in scores if r.get('baseline')]]
-    gap = bool(all_baselines)
+    gap = bool(all_baselines) or base_plan is not None
     if gap:
-        if (not isinstance(base_plan, dict) or not base_plan.get('root_problem') or not base_plan.get('parts')
-                or not isinstance(base_plan['parts'], list)
-                or not all(isinstance(p, dict) and isinstance(p.get('id'), str) and p['id'] and isinstance(p.get('plan'), str) and p['plan'].strip() for p in base_plan['parts'])
-                or len({p['id'] for p in base_plan['parts']}) != len(base_plan['parts'])):
-            raise Refusal('Gap Chase delivery requires a short root base plan with unique parts, derived from the spontaneous answer')
-        marker = fs.json(Path(work) / '.mechanisms-session.json')
-        state = fs.json(Path(work) / marker['ledger'])
-        roots_registered = [registered_baseline(Path(work) / path, work) for path, entry in state.get('baselines', {}).items() if entry.get('root')]
-        if len(roots_registered) != 1 or base_plan.get('root_baseline_sha256') != fingerprint(roots_registered[0]):
-            raise Refusal('base plan requires the registered root baseline fingerprint')
-        if roots_registered[0] not in all_baselines: all_baselines.insert(0, roots_registered[0])
+        if base_plan is None:
+            raise Refusal('Gap Chase delivery requires an intact root base plan')
+        base_plan, root = root_plan(base_plan, work)
+        if root not in all_baselines: all_baselines.insert(0, root)
+        validate_reinforcements(reinforcements, base_plan)
     latest, roots = {}, {}
     for row in rows:
         if row['id'] in roots: raise Refusal('append-only rows need unique version identifiers')
@@ -961,8 +1027,8 @@ def render(rows, scores, work, counted=(), profile='design', omissions=(), minim
             if strict and credit not in counted and credit not in additions: additions.append(credit)
         if gap and proven:
             links = (reinforcements or {}).get(row['id'])
-            if not isinstance(links, list) or not links or not all(isinstance(link, dict) and link.get('part') in {p['id'] for p in base_plan['parts']} and isinstance(link.get('gap'), str) and link['gap'].strip() for link in links):
-                raise Refusal('each reinforcement needs a base plan part and the gap it closes')
+            if links is None:
+                raise Refusal('each reinforcement needs one localized modification: part, gap, trigger, control, on_failure')
             entry['reinforces'] = links
         entries.append(entry)
     entries.sort(key=lambda e: (-(e['rank'] if isinstance(e['rank'], (int, float)) else -1), e['id']))
@@ -1010,9 +1076,18 @@ def markdown(result):
     lines = []
     if result.get('base_plan'):
         plan = result['base_plan']
-        lines = ['# Base plan', '', plan['root_problem'], '']
-        lines += [p['id'] + ': ' + p['plan'] for p in plan['parts']]
-        lines += ['', 'Make the base plan first; these mechanisms reinforce it, they do not replace it.', '', '# Reinforcements', '']
+        lines = ['# Base plan', '', 'Root baseline SHA-256: ' + plan['root_baseline_sha256'],
+                 'Base text SHA-256: ' + plan['text_sha256'], '', 'Root problem:', '', plan['root_problem'], '', plan['text'], '']
+        if plan.get('attachment'):
+            lines += ['[Complete captured base plan](<' + quote(plan.get('attachment_href', plan['attachment'])) + '>).', '']
+        lines += ['Make the base plan first; these modifications complement it, they do not replace any part of it.', '', '# Reinforcements', '']
+        titles = {p['id']: p['title'] for p in plan['parts']}
+        for entry in result['entries']:
+            for link in entry.get('reinforces', []):
+                lines += ['- ' + entry['id'] + ' — Section: ' + titles[link['part']] +
+                          '; trigger: ' + link['trigger'] + '; added control: ' + link['control'] +
+                          '; on failure: ' + link['on_failure'], '']
+        lines += ['# Appendix', '']
     else: lines = ['# Mechanism survey', '']
     lines += [result['order_scope'], '']
     lines += [
@@ -1038,6 +1113,38 @@ def markdown(result):
     for label in ('budget', 'statuses', 'families', 'omissions', 'controls', 'controls_unavailable', 'order'):
         lines += ['## ' + label.title(), '', '```json', json.dumps(result.get(label), ensure_ascii=False, indent=2), '```', '']
     return '\n'.join(lines)
+
+
+# Optional duplicate attachment threshold; the complete answer always stays in the body.
+INLINE_BASE_PLAN_BYTES = 32768
+
+
+def deliver(result, output, work, markdown_path=None):
+    fs = Workspace(work)
+    attachment = None
+    plan = result.get('base_plan')
+    if markdown_path and plan and len(plan['text'].encode('utf-8')) > INLINE_BASE_PLAN_BYTES:
+        attachment = markdown_path.with_suffix('.base-plan.txt')
+    targets = [output] + ([markdown_path] if markdown_path else []) + ([attachment] if attachment else [])
+    # Preflight all destinations before creating any file, including the duplicate.
+    relative = [fs.relative(path) for path in targets]
+    if len(set(relative)) != len(relative): raise Refusal('delivery output paths must be distinct')
+    for path in targets:
+        try:
+            with fs.parent(path) as (fd, name):
+                try: os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError: continue
+                raise Refusal('delivery output already exists')
+        except FileNotFoundError: pass  # New parent directories are created at write time.
+    if attachment:
+        plan['attachment'] = os.path.relpath(attachment, output.parent)
+        plan['attachment_href'] = attachment.name
+    rendered = markdown(result).encode('utf-8') if markdown_path else None
+    if rendered is not None:
+        result['markdown_sha256'] = hashlib.sha256(rendered).hexdigest()
+    if attachment: fs.write(attachment, plan['text'])
+    fs.save(output, result)
+    if markdown_path: fs.write(markdown_path, rendered)
 
 
 def main():
@@ -1081,8 +1188,8 @@ def main():
     view.add_argument('registry', type=Path, help='JSONL corrected rows with verification paths')
     view.add_argument('output', type=Path)
     view.add_argument('--baseline', type=Path, action='append', default=[], help='check order even if budget stopped before scoring')
-    view.add_argument('--base-plan', type=Path, help='Gap Chase JSON: root_problem, root_baseline_sha256, parts [{id,plan}] from original root baseline')
-    view.add_argument('--reinforcements', type=Path, help='Gap Chase JSON: row ID -> [{part,gap}]')
+    view.add_argument('--base-plan', type=Path, help='Gap Chase JSON: root_baseline_sha256, text (exact root answer), parts [{id,title}]; root_problem comes from capture')
+    view.add_argument('--reinforcements', type=Path, help='Gap Chase JSON: row ID -> [{part,gap,trigger,control,on_failure}] (one localized modification)')
     view.add_argument('--scores', type=Path, action='append', default=[])
     view.add_argument('--counted', type=Path, help='JSON list of earlier useful IDs')
     view.add_argument('--omissions', type=Path, help='JSON list: stage, reason, missing')
@@ -1118,8 +1225,7 @@ def main():
             budget_cut = args.budget_cut or budget.cut(ledger)
             result = render(rows, [load(p, args.work) for p in args.scores], args.work, load(args.counted, args.work) if args.counted else [], args.profile, load(args.omissions, args.work) if args.omissions else [], args.minimum_useful, load(args.base_plan, args.work) if args.base_plan else None, load(args.reinforcements, args.work) if args.reinforcements else None, [registered_baseline(p, args.work) for p in args.baseline], budget_cut=budget_cut, registry=args.registry)
             result['budget'] = budget.summary(load(args.work / marker['ledger'], args.work))
-            write(args.output, result, args.work)
-            if args.markdown: Workspace(args.work).write(args.markdown, markdown(result))
+            deliver(result, args.output, args.work, args.markdown)
         else:
             key = load(args.key, args.work)
             write(args.output, collect(key, [load(args.pass1, args.work), load(args.pass2, args.work)], args.judge), args.work)
