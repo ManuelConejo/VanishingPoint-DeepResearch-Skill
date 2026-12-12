@@ -5,6 +5,10 @@ resolved by key('VP_GITHUB_TOKEN'), sent to api.github.com only, never logged; S
 VP_OFFLINE=1 = no network. A key the provider rejects is remembered in <state>/keys-invalid.json (names only) and not sent again.
 key(NAME) is the single key rule of the skill (KEYS.md), also used by gateway.py."""
 import datetime
+from contextlib import contextmanager
+import sys
+import email.utils
+from html.parser import HTMLParser
 import fcntl
 import hashlib
 import html
@@ -17,7 +21,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import key_broker as kb   # optional key broker (KEYS.md "Key broker"): with VP_KEY_BROKER set, no key is ever read by this process
 
@@ -33,6 +37,7 @@ CRED_HOST = {'VP_GITHUB_TOKEN': 'api.github.com', 'SWH_TOKEN': 'archive.software
 TOKEN_PATH = None     # no token file fallback (kept as a module variable so tests can monkeypatch it harmlessly)
 FALLBACK_DIRS = ()    # no fallback key directory (kept as a module variable so tests can monkeypatch it harmlessly)
 MAX_BYTES, MAX_QUERY = 5_000_000, 512
+MAX_RETRY_AFTER_S = 3600  # bound announced Retry-After delays to one hour at parsing
 UA = 'VanishingPoint/1 (research skill)'   # replaced below once key() is defined: VP_CONTACT follows the key rule (env, then ~/.config/vp/vp_contact.key)
 SWH = 'https://archive.softwareheritage.org/'
 ORIGIN = r'https://[A-Za-z0-9.-]+(?::\d+)?/\S*'   # an origin for Software Heritage: HTTPS, a plain host (no userinfo), a path
@@ -41,19 +46,118 @@ CODE_FILE = r'(https://[A-Za-z0-9.-]+(?::\d+)?/[^\s#]*)#([^\s@#]+)@([a-f0-9]{40}
 
 
 def _reset_epoch(headers):
-    """Epoch seconds when a rate limit ends: X-RateLimit-Reset (epoch, GitHub), else now + Retry-After (seconds); None when neither is a number."""
+    """Code-client compatibility: prefer the reset epoch, else numeric Retry-After."""
     try: return int(str(headers.get('X-RateLimit-Reset')).strip())
     except (TypeError, ValueError): pass
     try: return int(time.time()) + int(str(headers.get('Retry-After')).strip())
     except (TypeError, ValueError): return None
 
 
-def _header(headers, name):
+def reset_epoch(headers):
+    """Latest reset epoch; Retry-After (seconds or HTTP date) capped to one hour; None if absent."""
+    times = []
+    try: times.append(int(_header(headers, 'X-RateLimit-Reset')))
+    except (TypeError, ValueError): pass
+    value = _header(headers, 'Retry-After')
+    try: delay = int(value)
+    except (TypeError, ValueError):
+        try:
+            date = email.utils.parsedate_to_datetime(value)
+            if date.tzinfo:
+                times.append(min(date.timestamp(), int(time.time()) + MAX_RETRY_AFTER_S))
+        except (TypeError, ValueError, OverflowError): pass
+    else:
+        times.append(int(time.time()) + min(MAX_RETRY_AFTER_S, max(0, delay)))
+    return max(times) if times else None
+
+
+def credential_url(url):
+    """Recognize credentials in page/mission URLs; never return a secret value."""
+    parsed = urlsplit(url)
+    if parsed.username is not None or parsed.password is not None:
+        return True
+    names = [re.sub(r'[^a-z0-9]', '', name.lower())
+             for name, value in parse_qsl(parsed.query, keep_blank_values=True)]
+    # Match key exactly: ordinary sortkey parameters must remain usable.
+    return any(any(part in name for part in ('apikey', 'accesstoken', 'accesskey',
+                   'privatekey', 'sessionkey', 'keyid', 'authkey', 'secretkey', 'secret',
+                   'password', 'credential', 'signature'))
+               or name.endswith(('auth', 'token'))
+               or name in ('key', 'authorization', 'clientid', 'username') for name in names)
+
+
+def header(headers, name):
     """Header value, case-insensitive (http.client.HTTPMessage or a plain dict in tests); '' when absent."""
     try: v = headers.get(name)
     except AttributeError: v = None
     if v is None and isinstance(headers, dict): v = next((x for k, x in headers.items() if str(k).lower() == name.lower()), None)
     return str(v or '').strip()
+
+
+# Compatibility for existing adapters.
+_header = header
+
+
+def access_block(raw, headers):
+    """Recognized technical barriers: data only, no solving, login or workaround."""
+    if _header(headers, 'cf-mitigated').lower() == 'challenge':
+        return 'bot_challenge'
+    text = raw.decode('utf-8', errors='replace')
+
+    class Page(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.hidden = 0
+            self.script = False
+            self.title = False
+            self.titles, self.visible, self.form_text = [], [], []
+            self.password = self.form = self.challenge = self.paywall = False
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == 'title': self.title = True
+            if tag in ('script', 'style'): self.hidden += 1
+            if tag == 'script':
+                self.script = True
+                src = attrs.get('src', '').lower()
+                if any(marker in src for marker in ('/cdn-cgi/challenge-platform/',
+                        'google.com/recaptcha/api.js', 'recaptcha.net/recaptcha/api.js',
+                        'js.hcaptcha.com/1/api.js')):
+                    self.challenge = True
+            if tag == 'form': self.form = True
+            if tag == 'input' and self.form and attrs.get('type', '').lower() == 'password':
+                self.password = True
+        def handle_endtag(self, tag):
+            if tag == 'title': self.title = False
+            if tag == 'script': self.script = False
+            if tag in ('script', 'style') and self.hidden: self.hidden -= 1
+            if tag == 'form': self.form = False
+        def handle_data(self, data):
+            if self.title: self.titles.append(data)
+            if not self.hidden:
+                self.visible.append(data)
+                if self.form: self.form_text.append(data)
+            if self.script and re.search(r'["\']isAccessibleForFree["\']\s*:\s*(?:false|["\']false)', data, re.I):
+                self.paywall = True
+            if self.hidden and re.search(r'(?:window\.)?_cf_chl_opt\s*=', data):
+                self.challenge = True
+    page = Page()
+    page.feed(text)
+    visible = ' '.join(' '.join(page.visible).split())
+    title = ' '.join(' '.join(page.titles).split()).lower()
+    # Specific markup only; a long article merely mentioning a barrier passes.
+    short = len(visible) <= 1000 and len(raw) <= 16384
+    if title in ('just a moment', 'just a moment...') or (short and page.challenge):
+        return 'bot_challenge'
+    form_text = ' '.join(' '.join(page.form_text).split())
+    main_login_form = page.password and (not visible or len(form_text) >= len(visible) / 2
+                                        or title in ('login', 'log in', 'sign in'))
+    if (page.password and title in ('login', 'log in', 'sign in')) or (short and (main_login_form or re.fullmatch(
+            r'(?:log\s*in|sign\s*in) (?:to continue|to (?:read|view|access))(?:[.!]| .{0,80})?', visible, re.I))):
+        return 'login'
+    if page.paywall or (short and re.fullmatch(
+            r'(?:subscribe|purchase|pay) to (?:continue reading|continue|read|view|access)(?:[.!]| .{0,80})?', visible, re.I)):
+        return 'paywall'
+    return None
 
 
 def read_bounded(resp, max_bytes, deadline):
@@ -120,13 +224,122 @@ class RedirectRefused(ValueError):
         super().__init__('redirect_refused'); self.location = location
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # refused before any second request
         raise RedirectRefused(newurl)
 
 
+_NoRedirect = NoRedirect  # compatibility for existing code adapters
+
+
+def public_agent(value):
+    """Record the declared header actually used, masking its contact."""
+    return re.sub(r'\(\+[^)]*\)', '(+REDACTED)', value or '')
+
+
+def _workspace(root):
+    # Reuse confined IO; importing this helper never imports studied code.
+    import importlib.util
+    name = '_vp_mechanism_workspace'
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, pathlib.Path(__file__).resolve().parents[1] / 'mechanisms/tools/_workspace.py')
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+def enable_shared(root):
+    root = pathlib.Path(root)
+    fs = _workspace(root).Workspace(root)
+    marker = root / '.mechanisms-access'
+    try:
+        fs.write(marker, 'shared host pacing\n')
+    except FileExistsError:
+        fs.read(marker)
+
+
+def shared_root(state):
+    if state is None: return None
+    state = pathlib.Path(state)
+    for root in (state, state.parent):
+        if (root / '.mechanisms-access').exists() or (root / '.mechanisms-session.json').exists():
+            return root
+    return None
+
+
+def shared_last(root, host):
+    fs = _workspace(root).Workspace(root)
+    try: return float(fs.read(pathlib.Path(root) / ('.pace-' + hashlib.sha256(host.encode()).hexdigest())))
+    except FileNotFoundError: return 0
+
+
+def shared_stamp(root, host):
+    _workspace(root).Workspace(root).write(pathlib.Path(root) / ('.pace-' + hashlib.sha256(host.encode()).hexdigest()), str(time.time()), replace=True)
+
+
+def shared_receipt(root, event):
+    helper = _workspace(root)
+    fs = helper.Workspace(root)
+    with helper.file_guard(fs, pathlib.Path(root) / '.attempts-lock'):
+        with fs.open(pathlib.Path(root) / 'access-attempts.jsonl', 'ab') as stream:
+            stream.write((json.dumps(event) + '\n').encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
+@contextmanager
+def shared_access(state, host, route, agent, interval=2, gap_id=None):
+    """One host lock through pacing and transport for all mechanism access routes."""
+    root = shared_root(state)
+    if root is None:
+        yield None
+        return
+    helper = _workspace(root)
+    fs = helper.Workspace(root)
+    event = dict(host=host, route=route, gap_id=gap_id, started=time.time(), sent=False,
+                 user_agent=None, status='refused', stop=None)
+    try:
+        with helper.file_guard(fs, root / ('.host-' + hashlib.sha256(host.encode()).hexdigest()), wait=120):
+            with helper.file_guard(fs, root / '.access-guard'):
+                journal = root / 'access.json'
+                states = fs.json(journal) if journal.exists() else {}
+                current = states.get(host, {})
+                if current.get('locked') or current.get('retry_until', 0) > time.time():
+                    raise ValueError('host stopped; no automatic retry')
+            pause = max(0, max(2, interval) - (time.time() - shared_last(root, host)))
+            if pause > max(2, interval): raise ValueError('clock moved backwards')
+            if pause: time.sleep(pause)
+            event.update(started=time.time(), sent=True, user_agent=public_agent(agent))
+            try:
+                yield event
+            except urllib.error.HTTPError as error:
+                event['status'] = error.code
+                if error.code in (401, 403, 429): event['stop'] = 'HTTP' + str(error.code)
+                retry = reset_epoch(error.headers or {})
+                with helper.file_guard(fs, root / '.access-guard'):
+                    states = fs.json(journal) if journal.exists() else {}
+                    states.setdefault(host, {}).update(locked=bool(event['stop']), reason=event['stop'], retry_until=retry or 0)
+                    fs.save(journal, states, replace=True)
+                raise
+            except Exception:
+                if event['status'] == 'refused': event['status'] = 'transport failure'
+                raise
+            finally:
+                if event['stop']:
+                    with helper.file_guard(fs, root / '.access-guard'):
+                        states = fs.json(journal) if journal.exists() else {}
+                        states.setdefault(host, {}).update(locked=True, reason=event['stop'])
+                        fs.save(journal, states, replace=True)
+                shared_stamp(root, host)
+    finally:
+        event['ended'] = time.time()
+        shared_receipt(root, event)
+
+
 class CodeClient:
-    def __init__(self, hosts=HOSTS, interval=None, cache_dir=None, offline=False):
+    def __init__(self, hosts=HOSTS, interval=None, cache_dir=None, offline=False, gap_id=None):
+        self.gap_id = gap_id
         self.hosts, self.interval = frozenset(hosts), dict(INTERVAL, **(interval or {}))
         self.cache_dir = pathlib.Path(cache_dir) if cache_dir else None  # receipts, cache and last-call files
         if self.cache_dir:
@@ -170,9 +383,26 @@ class CodeClient:
                     raise
             with self.opener.open(req, timeout=float(HL['socket_timeout_s'])) as r:
                 return r.status, read_bounded(r, MAX_BYTES, deadline)
-        return with_deadline(go, total)
+        with shared_access(self.cache_dir, urlsplit(url).hostname, 'gateway-code', headers.get('User-Agent'), self.interval.get(urlsplit(url).hostname, 2), gap_id=self.gap_id) as event:
+            result = with_deadline(go, total)
+            if event is not None:
+                event['status'] = result[0]
+                barrier = access_block(result[1], {})
+                if barrier:
+                    event['stop'] = barrier
+                    root = shared_root(self.cache_dir)
+                    helper = _workspace(root)
+                    fs = helper.Workspace(root)
+                    with helper.file_guard(fs, root / '.access-guard'):
+                        journal = root / 'access.json'
+                        states = fs.json(journal) if journal.exists() else {}
+                        states.setdefault(urlsplit(url).hostname, {}).update(locked=True, reason=barrier)
+                        fs.save(journal, states, replace=True)
+                    raise ValueError('access barrier')
+            return result
 
     def _record(self, rec):
+        rec['gap_id'] = self.gap_id
         self.receipts.append(rec)
         if self.cache_dir:
             append_receipt(self.cache_dir / 'requests.jsonl', json.dumps(rec))
@@ -192,6 +422,7 @@ class CodeClient:
         self._wait(u.hostname, keyed=bool(token))
         t0 = time.time()
         rec = {'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t0)), 'host': u.hostname,
+               'route': 'gateway-code', 'user_agent': public_agent(headers.get('User-Agent')), 'stop': None,
                'path_sha256': hashlib.sha256((u.path + '?' + u.query).encode()).hexdigest(), 'status': None, 'bytes': 0, 'sha256': None, 'seconds': 0.0}
         code = None
         try:
@@ -200,7 +431,7 @@ class CodeClient:
             hd = getattr(e, 'headers', None) or {}                      # GitHub signals an exhausted quota by 403 + X-RateLimit-Remaining: 0 (or Retry-After)
             limited = e.code == 403 and (str(hd.get('X-RateLimit-Remaining') or '') == '0' or bool(hd.get('Retry-After')))
             code = 'rate_limited' if e.code in (429, 503) or limited else f'provider_error:HTTP{e.code}'
-            if _header(hd, 'cf-mitigated').lower() == 'challenge': code = 'bot_challenge'   # Cloudflare anti-bot page: a technical block, never circumvented
+            if access_block(b'', hd) == 'bot_challenge': code = 'bot_challenge'   # Cloudflare anti-bot page: a technical block, never circumvented
             if code == 'rate_limited': self.rate_reset[u.hostname] = _reset_epoch(hd)
             self._record(dict(rec, status=e.code, seconds=round(time.time() - t0, 3)))
         except Exception as e:  # only our own 'redirect_refused' keeps its text; anything else is typed by name (no header, no URL, no token)

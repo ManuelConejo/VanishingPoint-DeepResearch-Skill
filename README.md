@@ -409,11 +409,16 @@ receipts using the former pool and engine names; `read-batch` receipts alone do 
 courts engine is `administrative-justice` (`search-administrative-justice`); the
 upstream service domain and request fields keep their required spelling.
 
-Version 0.7.0 embeds an experimental, optional [mechanism survey](mechanisms/SKILL.md),
-only on an explicit request to survey a topic's reusable mechanisms. It starts
-from open-source code, supplements it with papers and talks, and delivers fact
-classes with checked excerpts. Expect hours and dozens of budgeted agent
-missions; missing access is announced and recorded in Source coverage.
+The optional [mechanism survey](mechanisms/SKILL.md) follows the compact
+method: memory first, open code by family and tests, full-source correction and
+two-pass verification, then scored ranking. Only explicit mechanism research
+activates it. For a problem to solve, its [Gap Chase](mechanisms/GAP-CHASE.md)
+option follows cited failures through shorter research rounds, with a private
+spontaneous baseline and contestation before each search. One model suffices;
+another family is recommended. One session ledger reserves proof and delivery before discovery; fidelity verification and utility scoring are separate. Page and gateway routes share host pacing and attempt receipts. Budgets are declared before work, sources are
+fetched on demand without requiring API keys, and studied code is never executed.
+Evidence is limited to one comparison topic and one problem; general performance
+and the option's default thresholds are unmeasured.
 
 ## Attribution
 

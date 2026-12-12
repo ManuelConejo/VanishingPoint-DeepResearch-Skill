@@ -34,3 +34,27 @@ Entries before v0.6.28 are in the git history of this file (complete up to v0.6.
 - New optional mode, on explicit request only: `mechanisms/` surveys the reusable mechanisms of a topic, from open-source code first, then papers and talks, in twelve steps, and delivers them by fact class with checked excerpts (no ranks). Experimental.
 - It reuses VP key resolution, the key broker and the start announcement; missing access, service locks and a computed Source coverage block are recorded and checked again at final assembly.
 - Standard library only; existing VP modes are unchanged. Its tests are kept on the development tree, like the rest of the suite.
+
+## v0.7.1 - 2026-12-07 - repair the first full mechanism survey
+
+- 0.7.0's first full run exposed these defects despite its passing tests: broken literature harvest/merge, relay departures, brittle intake, numeric parsing, paper linkage, support transport and final assembly contracts.
+- Reproduce imperfect replies and tool-to-tool command chains offline before repairs. Preserve raw replies, isolate bad rows, record partial receipts and keep truth checks strict.
+- Prepare self-contained, adjustable checker batches with frozen repository trees/manifests; merge complete batch opinions. Read the host-declared checking family and report broker-held key names per work folder.
+- Align English section titles and review columns with their templates; package step products and coverage records; support reopening an amended delivery, rechecking and closing against a new receipt. Clarify host handover, relay refusal, actual start times and checkpoints.
+- Standard library only; truth thresholds and existing tests unchanged. Offline delivery trials pass; a new multi-hour survey and git-dependent checks remain unverified where git is unavailable.
+
+## 0.7.2
+
+- Restore the optional tracker pass (off by default), with English harvest/citation tools, explicit access skips, a short template and offline regression tests.
+
+## v0.8.0 - 2026-12-12 - compact mechanism method and Gap Chase
+
+- Make judgment briefs self-contained and capacity-bounded; bind Gap Chase originals to the session ledger, expose unverifiable order and provisional fidelity controls, and separate yield availability from threshold decisions. Budget amendments quote the registered person's words; orchestrator values remain declared, not measured.
+- Gap Chase delivery starts with the complete root base plan, then mechanisms attached as reinforcements: laboratory measurement on one problem, one judge and three plans scored blind on 24 cases found this form improved target/reference/basics by 1.62×/1.46×/1.15×; a raw list improved the target 1.9× but reduced reference validation to 0.08 versus 0.27 without a list.
+- Separate mechanism fidelity verification from utility scoring: both blind verification passes receive the entire retained source, and scoring rejects missing or stale proof. Positive controls cover all stated conditions; negative mutations change an attested value. Generate corrected views, delivery and counts with the existing judgment tool.
+- Keep one mission ledger and deadline per mechanism session, including Gap Chase round shares. Ceiling changes require a recorded person's decision; child token notifications are summed separately from orchestrator values labelled declared, not measured. Check baseline timestamps against network attempts, and exclude unverified entries from useful yield.
+- Share host pacing/stops across mechanism page and gateway routes, with per-attempt receipts. Accept literal/file passages and batch register checks; preserve failed retrieval receipts without claiming source support. These safeguards have offline regression coverage; real-course performance remains unmeasured.
+- Replace the mechanism survey with the compact method: isolated memory, code/tests by family, source correction, double judgments and ranked results; retain focused offline tool regressions.
+- Add optional Gap Chase: cited failure tree, private same-model baseline, one contestation call, neighbouring domains and double useful/absent screening. Later rounds share a smaller ceiling; defaults are unmeasured. One model suffices; Frontier's Rebound stays separate.
+- Lab limits: 3.1× raw-passage matches per million tokens on one topic, two runs per method; both comparator runs stopped before full reading/proof, and one compact-method run had unreliable usefulness/absence screening. One problem yielded 15/35/37 useful additions. Passage presence is not semantic proof; product performance is unvalidated.
+- Field limits: six single-model runs on the live web (one survey, five Gap Chase) drove these repairs; only the last completed the whole path (base plan first, cited gaps, whole-source double verification, scoring), with few rows proven and yield not established. Not yet measured: reliability with one model across topics, and whether Gap Chase adds value beyond a strong model's own plan.

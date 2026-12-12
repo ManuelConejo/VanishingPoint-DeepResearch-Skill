@@ -163,6 +163,39 @@ def plugin_path(path):
 import input_aliases as input_names
 
 
+def _access_pairs(value):
+    """The plugin's source=mode (or source=host) declarations, normalized once."""
+    result = {}
+    for entry in re.split(r'[,\s]+', value):
+        if '=' in entry:
+            name, mode = entry.split('=', 1)
+            current = input_names.engine_name(name.lower())
+            if current not in result or name.lower() == current:
+                result[current] = mode
+    return result
+
+
+def page_access(host, plugins=()):
+    """Level-3 verdict for direct pages, derived from plugin markings, never a bypass.
+    access_hosts declares domains (including subdomains); names match dotted or hyphenated host components.
+    Without a declared domain, a service name cannot cover unrelated domain names.
+    Always include shipped policies, even if a different research plugin is selected.
+    """
+    host = host.lower().rstrip('.')
+    files = list(sorted((SKILL_DIR / 'plugins').glob('[!_]*.md'))) + list(plugins)
+    for file in files:
+        spec = read_plugin(file)
+        modes = dict(spec['access'], **spec['disabled'])
+        for name, mode in modes.items():
+            if mode not in ('tos_forbidden', 'technical_block'):
+                continue
+            domains = spec['access_hosts'].get(name, '').lower().split('|')
+            if (re.search(r'(?:^|[.-])' + re.escape(name) + r'(?:$|[.-])', host)
+                    or any(domain and (host == domain or host.endswith('.' + domain)) for domain in domains)):
+                return mode
+    return None
+
+
 def read_plugin(path):
     """Reads the ```sources block of a plugin (key: value lines). Without block: no engine declared (reported)."""
     path = plugin_path(path)
@@ -175,19 +208,14 @@ def read_plugin(path):
             if ':' in line:
                 k, v = line.split(':', 1); decl[k.strip().lower()] = v.strip()
     engines = [input_names.engine_name(x.lower()) for x in re.split(r'[,\s]+', decl.get('engines', '')) if x]
-    access = {}
-    for entry in re.split(r'[,\s]+', decl.get('access', '')):
-        if '=' in entry:
-            name, mode = entry.split('=', 1)
-            current = input_names.engine_name(name.lower())
-            if current not in access or name.lower() == current:
-                access[current] = mode
+    access = _access_pairs(decl.get('access', ''))
     code = [x for x in engines if x in CODE_ENGINES.values()]                 # declared code engines, listed apart (code_engines)
     rest = [x for x in engines if x not in code]
     code += [e for x in engines for e in _reg.ENABLED_BY.get(x, ()) if e not in code]   # a declared source that enables a code engine (github -> github-repo)
     keys = [x for x in re.split(r'[,\s]+', decl.get('keys', '')) if x]
     return {'file': str(path), 'name': pathlib.Path(path).stem, 'declared': bool(m), 'engines': rest, 'code_engines': code,
-            'since': decl.get('since') or None, 'cap': int(decl['cap']) if decl.get('cap', '').isdigit() else None, 'keys': keys, 'access': access}
+            'since': decl.get('since') or None, 'cap': int(decl['cap']) if decl.get('cap', '').isdigit() else None, 'keys': keys, 'access': access,
+            'disabled': _access_pairs(decl.get('disabled', '')), 'access_hosts': _access_pairs(decl.get('access_hosts', ''))}
 
 
 def budget_cap(state=None):
@@ -199,7 +227,7 @@ def budget_cap(state=None):
 
 
 class Gateway:
-    def __init__(self, plugins=(), T=None, case=None, run='vp', state=None, cap=None, since=None, pool=None):
+    def __init__(self, plugins=(), T=None, case=None, run='vp', state=None, cap=None, since=None, pool=None, gap_id=None):
         """pool: None = the searches (counter-<run>.txt); a name = a separate budget with its own counter (counter-<run>.<pool>.txt) and
         its own cap (`cap`, else config `<pool>.call_cap`), journaled with `pool` (tools/verifier.py: pool 'verifier')."""
         self.plugins = [read_plugin(p) for p in plugins]
@@ -221,7 +249,8 @@ class Gateway:
         self.run = re.sub(r'[^A-Za-z0-9_.-]', '_', str(run))
         setattr(sys.modules[__name__], 'STATE', pathlib.Path(state or os.environ.get('VP_STATE') or 'vp-state'))   # rebinds every source
         self.state = STATE
-        self.client = sc.CodeClient(cache_dir=self.state)                     # receipts in <state>/requests.jsonl, never the URL nor the token
+        setattr(sys.modules[__name__], 'GAP_ID', gap_id)
+        self.client = sc.CodeClient(cache_dir=self.state, gap_id=gap_id)                     # receipts in <state>/requests.jsonl, never the URL nor the token
 
     def sources(self):
         return {'T': self.B.T.isoformat(), 'bound': f'documents before {self.B.T}', 'since': self.B.since, 'cap': self.cap, **({'pool': self.pool} if self.pool else {}),
@@ -392,6 +421,7 @@ def main():
     ap.add_argument('--plugin', action='append', default=[], help='plugin file (repeatable)')
     ap.add_argument('--T', help='date of the question YYYY-MM-DD (default: today)')
     ap.add_argument('--case', help='date-barrier case id from tests/fixtures/bench_cases.json (tests only: fixes T, forbidden DOIs and titles)')
+    ap.add_argument('--gap-id', help='gap identifier recorded in each access attempt')
     ap.add_argument('--run', default='vp'); ap.add_argument('--state', default=None); ap.add_argument('--cap', type=int, default=None)
     ap.add_argument('--since', default=None)
     ap.add_argument('cmd'); ap.add_argument('arg', nargs='*'); ap.add_argument('--n', type=int, default=20)
@@ -407,7 +437,7 @@ def main():
     ap.add_argument('--chamber', default=None, help='search-judilibre: chamber key (civ1, soc, cr...); --court cc|ca|tj|tcom'); ap.add_argument('--fund', default=None, help='search-legifrance: code|loda|jorf')
     ap.add_argument('--generated', default=None, help='search-lacuna: direction|hypothesis -> research directions or generated hypotheses instead of papers (leads, never evidence; undated: post-T leak risk)')
     a = ap.parse_args()
-    try: g = Gateway(a.plugin, T=a.T, case=a.case, run=a.run, state=a.state, cap=a.cap, since=a.since)
+    try: g = Gateway(a.plugin, T=a.T, case=a.case, run=a.run, state=a.state, cap=a.cap, since=a.since, gap_id=a.gap_id)
     except PluginNotFound as e: print(f'gateway.py: {e}', file=sys.stderr); sys.exit(2)
     out = g.call(a.cmd, ' '.join(a.arg), a.n, language=a.language, repo=a.repo, path=a.path, ecosystem=a.ecosystem, issue_type=a.issue_type, issue_state=a.issue_state, use=a.use, court=a.court, date_from=a.date_from, date_to=a.date_to, chamber=a.chamber, fund=a.fund, generated=a.generated)
     print(json.dumps(served_view(out, a.cmd, a.lines), ensure_ascii=False))

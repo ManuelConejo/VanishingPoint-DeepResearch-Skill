@@ -1,6 +1,6 @@
 ---
 name: vanishingpoint
-description: Deep research on demand, sourced and verified, in any discipline described by a text plugin (plugins/<discipline>.md). Trigger on "deep research", "state of the art", "what is known about", "systematic review", "what does this paper say", "compare X and Y from the literature", "find the studies that", "does this repository have anything we could take", "what would Y bring to X", "survey the mechanisms of", "map the reusable mechanisms of", "mechanism survey". Not for a question answered by one or two searches, nor for writing code.
+description: Deep research on demand, sourced and verified, in any discipline described by a text plugin (plugins/<discipline>.md). Trigger on "deep research", "state of the art", "what is known about", "systematic review", "what does this paper say", "compare X and Y from the literature", "find the studies that", "does this repository have anything we could take", "what would Y bring to X", "survey the mechanisms of", "map the reusable mechanisms of", "mechanism survey", "Gap Chase". Not for a question answered by one or two searches, nor for writing code.
 hooks:
   PostToolUse:
     - matcher: "Bash|Write|Edit|MultiEdit|Read"
@@ -164,16 +164,13 @@ Then you apply the downstream rule, extended by the plugin's **Verification rule
 
 ## Mechanism survey (optional, never by default)
 
-`$SKILL` is the absolute mechanisms folder. Run host tools from the host folder (`$SKILL/..`), with `python3 -B -I`; the work folder `$TOPIC` is elsewhere. Run sub-skill commands from `$TOPIC`.
+**When.** Only on an explicit request: "survey the mechanisms of", "map the reusable mechanisms of", "mechanism survey", or "Gap Chase" to solve a problem through mechanism research. A normal research question does not activate this mode.
 
-**When.** Only on an explicit request for a survey of a topic's mechanisms: "survey the mechanisms of", "map the reusable mechanisms of", "mechanism survey". Never inside a normal VP run.
+**What it does.** Hand over to `mechanisms/SKILL.md`: memory first, code by family and tests, full-source reading, correction and two-pass verification, then scored ranking. The hidden memory baseline is used only at final scoring. For a problem to solve rather than a topic to inventory, use its explicit **Gap Chase** option in `mechanisms/GAP-CHASE.md`: cited failure tree, original private spontaneous answer timestamped before any network request, contestation, neighbouring domains, one session ledger with smaller later-round shares and stopping based only on proven useful additions. For an unmeasurable requested token ceiling, apply the mission substitution and announcement rule in mechanism survey step 1. This is separate from the Frontier option above.
 
-**What it does.** Survey open-source code first, then papers and talks, in twelve steps.
-Freeze sources and check excerpts, support and measured claims.
-Deliver reusable mechanisms by fact class, with variants and limits; no ranks or order numbers.
-Hand over to `mechanisms/SKILL.md`, including its once-per-run host key/capability announcement and computed Source coverage.
+**Resources.** One model suffices; another family is recommended, never required. Follow the sub-skill's isolated Python commands, stage budgets, outgoing guard and source access rules. Fetch sources on demand with keyless fallbacks; never execute studied code. Disclose missing access and unverified rows. The standard VP workflow is unchanged.
 
-**Cost and status.** Hours and dozens of agent missions: compute the mission budget with `python3 -I "$SKILL/tools/budget.py" MISSION-PLAN.json --budget "$BUDGET"` before launching anything. Experimental: the method was run end to end on three topics by fresh agents in earlier versions, with independent audits rated "reliable with reservations"; this lightened English version passes its tests and a start trial but has not yet run a full survey. Do not use for a quick answer, a normal literature review, a repository comparison or prior art alone.
+**Status.** Experimental. The method comparison covered one topic with two runs per method; problem rounds covered one problem. Neither demonstrates general performance. Set budgets before launching; do not use this mode for a quick answer.
 
 ## Prior-art mode (optional, never by default)
 
@@ -197,7 +194,7 @@ Hand over to `mechanisms/SKILL.md`, including its once-per-run host key/capabili
 - No tracking files by the orchestrator (plan, saturation, verdicts written by hand): the searchers write their files, the tools and sub-agents write the annex and the verdicts.
 - No code in the report, no implementation recommendation: if the question calls for code, the plugin concerned says what to deliver.
 - In standard mode: no verification by batches, no re-verification, no exhaustive card (one claim per sentence of the report): one pass, on what carries a decision; no brief that copies a file; no sub-agent without a token ceiling.
-- Exception only for an explicitly requested mechanism survey: `mechanisms/SKILL.md` governs its own files, direct source transports and truth checks; the standard VP workflow is unchanged.
+- Exception only for explicitly requested mechanism research (survey or Gap Chase): `mechanisms/SKILL.md` governs its own files, direct source transports and truth checks; the standard VP workflow is unchanged.
 - No improvised new method: an idea goes to the maintainer, outside the run.
 - No takeover of what the reference skill offers and real use never exercised: quick / standard / deep modes and their thresholds of sources or minutes, simulated critic personas, source credibility score (the plugin biases do that work), automatic claim extraction by lexical heuristic (the annex is written by a model call from the report, then verified semantically).
 

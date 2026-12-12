@@ -17,6 +17,7 @@ We retrieve them, openly identified. Note for users in the EU: a machine-readabl
 - a declarative user agent with a contact: `VanishingPoint/1 (+VP_CONTACT)`, where `VP_CONTACT` is the environment variable described in KEYS.md;
 - at most 1 request every 2 s per host, never in parallel on the same host;
 - cache: a page is never requested twice during a run;
+- in mechanism runs, pages and gateway transports share the run's host lock, pacing and persistent stops, even when gateway state is in its `state/` subfolder; every attempt records start/end, host, route, status, stop and the declared agent sent (contact masked);
 - on 429 or 403: stop for that host, resume later, never work around;
 - download only what is read (no site mirroring).
 Examples opened by this level: DBnomics, OpenEdition/Persee (OAI and pages), Juricaf, CURIA, pages of the French Constitutional Council, Legifrance when it answers.

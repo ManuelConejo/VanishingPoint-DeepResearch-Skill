@@ -24,6 +24,7 @@ import key_broker as kb     # noqa: E402  (optional key broker, KEYS.md "Key bro
 
 CFG = json.loads((P / 'config.json').read_text())
 CASES_FILE = P.parent / 'tests' / 'fixtures' / 'bench_cases.json'   # date-barrier cases, data only, tests and --case only
+GAP_ID = None
 STATE = pathlib.Path(os.environ.get('VP_STATE') or 'vp-state')
 
 
@@ -32,6 +33,11 @@ def _ua():
     # Without it, a generic identification with no e-mail; sources that require a contact are skipped with a receipt.
     c = sc.contact()
     return {'User-Agent': 'VanishingPoint/1 (+' + c + ')' if c else 'VanishingPoint/1 (research skill)'}
+
+
+def user_agent():
+    """Public VP identification header, following the shared contact rule."""
+    return _ua()
 
 
 def _mailto(sep='&'):
@@ -80,8 +86,15 @@ def _get_bounded(req, timeout):
     brokered = kb.needs(req.full_url, dict(req.header_items()))
 
     def go():
-        with kb.open_request(req) if brokered else urllib.request.urlopen(req, timeout=timeout) as r:
-            return sc.read_bounded(r, int(sc.HL['fetch_max_bytes']), deadline)
+        with sc.shared_access(STATE, urllib.parse.urlsplit(req.full_url).hostname, 'gateway-source', req.get_header('User-agent'), interval(urllib.parse.urlsplit(req.full_url).hostname), gap_id=GAP_ID) as event:
+            with kb.open_request(req) if brokered else urllib.request.urlopen(req, timeout=timeout) as r:
+                if event is not None: event['status'] = getattr(r, 'status', 200)
+                data = sc.read_bounded(r, int(sc.HL['fetch_max_bytes']), deadline)
+                barrier = sc.access_block(data, getattr(r, 'headers', {})) if event is not None else None
+                if barrier and event is not None:
+                    event['stop'] = barrier
+                    raise ValueError('access barrier')
+                return data
     return sc.with_deadline(go, total)
 
 
@@ -116,7 +129,7 @@ def fetch(url, headers=None):
                 cache = STATE / 'cache' / hashlib.sha256((url + (json.dumps(headers, sort_keys=True) if headers else '')).encode()).hexdigest()
                 if cache.exists(): return cache.read_bytes()
                 continue
-            if attempt == 4 or code in STOP.get(host, ()): raise
+            if sc.shared_root(STATE) is not None or attempt == 4 or code in STOP.get(host, ()): raise
             time.sleep(2 + 3 * attempt)
             continue
         if len(data) > int(sc.HL['fetch_max_bytes']):

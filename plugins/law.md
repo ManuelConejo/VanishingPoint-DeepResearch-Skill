@@ -12,6 +12,7 @@ keys: OPENALEX_KEY, PISTE_CLIENT_ID, PISTE_CLIENT_SECRET, VP_CONTACT   # optiona
 useful_when: judilibre=French judicial case law, Cour de cassation, rulings, appeal, civil commercial social criminal chambers, French codes, statutes, article in force, Legifrance ; openalex=doctrine, legal articles, journals, citation chaining   # free-key sources ; read by tools/check_keys.py --suggest
 access: eurlex=api, hudoc-feed=page, hudoc=page, administrative-justice=page, judilibre=api, legifrance=api, hal=api, openalex=api, europarl=api, isidore=api, theses-fr=api, unpaywall=api   # ACCESS-POLICY.md ; hudoc, hudoc-feed and administrative-justice: undocumented endpoints or query syntax -> level-2 regime (stop on 403/429, no browser route)
 disabled: legifrance-html=browser, conseil-constitutionnel-recherche=page, curia=page, juricaf=page, openedition-persee=page, bofip-api=page, conseil-ue=browser, doctrine-dalloz-lexis=technical_block, bailii=tos_forbidden   # listed, not called until wired ; reason in the text
+access_hosts: bailii=bailii.org
 ```
 Audit mode (SKILL.md, section "Audit mode") is recommended for this plugin: exhaustive verification of every atomic claim before any binding legal conclusion; set VP_MODE=audit or ~/.config/vp/mode.
 

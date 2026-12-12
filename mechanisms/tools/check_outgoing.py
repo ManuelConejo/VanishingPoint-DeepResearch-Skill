@@ -1,54 +1,134 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-'Usage: check_outgoing.py LIST MISSION [--intake]. Input: UTF-8 list with term, =CaseSensitiveTerm, !allowed expression. Return 0 for a readable text copy with compliant names and contents, otherwise 1. Run under a NON-root identity; no implicit public-name exception. An exception removes only the expression, never the entire line. No mutation. --intake checks a report folder without requiring PROMPT.txt; use on the received work copy before passing it to another mission.'
-import sys, argparse, os, pathlib, re
-sys.dont_write_bytecode=True
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from _tools2 import Parser, Path
-p = Parser(description=__doc__)
-p.add_argument('list', type=pathlib.Path)
-p.add_argument('mission', type=pathlib.Path)
-p.add_argument('--intake', action='store_true')
-a = p.parse_args()
+"""Check a text-only mission folder before sending it. No model is called.
+
+TERMS contains one whole-word term per line, =case-sensitive terms, #comments,
+and !allowed expressions. Exceptions remove only that expression, never a line.
+An empty list declares no private terms. Return 1 on any unsafe/unreadable input.
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import urllib.parse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _workspace import Refusal, Workspace, safe as safe_path, require_posix
 try:
-    if os.geteuid() == 0: raise ValueError('check under an unprivileged identity required')
-    for q in (a.list.absolute(), a.mission.absolute()):
-        if any(s.is_symlink() for s in (q, *q.parents)): raise ValueError('linked path forbidden')
-    terms, exceptions = [], []
-    for l in a.list.read_text(encoding='utf-8').splitlines():
-        l = l.strip()
-        if not l or l.startswith('#'): continue
-        if l in ('!', '='): raise ValueError('term/exception empty')
-        if l.startswith('!'):
-            exceptions.append(l[1:])
+    require_posix()
+except Refusal as error:
+    sys.exit('REFUSED: ' + str(error))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+import check_keys
+sc = check_keys.gw.sc
+
+
+def safe(path):
+    return safe_path(path).absolute()
+
+
+def secret_value(value):
+    if not value or len(value) < 8 or value.lower() in ('true', 'false', 'yes', 'no', 'on', 'off'):
+        return False
+    try:
+        float(value)
+        return False
+    except ValueError:
+        return True
+
+
+def secret_free(text):
+    """Use VP's existing key rule; never print a matched name, value or URL."""
+    names = set(check_keys.CATALOGUE) | {'VP_GITHUB_TOKEN'}
+    names.update(spec['key'] for spec in check_keys.providers().values()
+                 if isinstance(spec.get('key'), str) and spec['key'])
+    names.update(name for name in os.environ
+                 if re.search(r'(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)(?:_|$)', name, re.I))
+    for name in names:
+        if name == 'VP_CONTACT':
             continue
-        sensitive = l.startswith('=')
-        word = l[1:] if sensitive else l
-        terms.append(re.compile('(?<![\\w-])' + re.escape(word) + '(?![\\w-])', 0 if sensitive else re.I))
-    if not terms: raise ValueError('list without an effective term')
-    sandbox = a.mission.absolute()
-    if not sandbox.is_dir(): raise ValueError('dir absent')
-    if not a.intake and not (sandbox / 'PROMPT.txt').is_file(): raise ValueError('brief absent')
-    def check(txt):
-        for exc in sorted(exceptions, key=len, reverse=True):
-            txt = re.sub(re.escape(exc), '', txt, flags=re.I)
-        if any(t.search(txt) for t in terms): raise ValueError('term forbidden in the copy')
-    check(sandbox.name)
-    def error(e): raise e
-    for dir, dirs, files in os.walk(sandbox, onerror=error):
+        value = sc.key(name)
+        if secret_value(value) and (value in text or urllib.parse.quote(value, safe='') in text):
+            raise Refusal('credential in outgoing copy')
+    if re.search(r'(?i)authorization\s*:\s*(?:bearer|basic)\b', text):
+        raise Refusal('credential in outgoing copy')
+    for url in re.findall(r'https?://[^\s<>"\']+', text, re.I):
+        if sc.credential_url(url):
+            raise Refusal('credential URL in outgoing copy')
+
+
+
+def check(terms_path, folder, private):
+    terms_path, folder = safe(terms_path), safe(folder)
+    if not folder.is_dir() or terms_path.resolve() == folder.resolve() or folder.resolve() in terms_path.resolve().parents:
+        raise Refusal('terms must stay outside the mission folder')
+    private = safe(private)
+    if (folder.resolve() == private.resolve() or folder.resolve() in private.resolve().parents
+            or private.resolve() in folder.resolve().parents):
+        raise Refusal('private folder must stay outside the mission folder')
+    terms, exceptions = [], []
+    fs = Workspace(folder)
+    terms_file = terms_path.parent.resolve() / terms_path.name
+    for line in Workspace(terms_file.parent).read(terms_file).decode('utf-8').splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line in ('=', '!'):
+            raise Refusal('empty term or exception')
+        if line.startswith('!'):
+            exceptions.append(line[1:])
+        else:
+            sensitive = line.startswith('=')
+            term = line[1:] if sensitive else line
+            pattern = r'\s+'.join(re.escape(word) for word in term.split())
+            terms.append(re.compile(r'(?<![^\W_])' + pattern + r'(?![^\W_])',
+                                    0 if sensitive else re.I))
+
+    def scan(text):
+        secret_free(text)
+        for expression in sorted(exceptions, key=len, reverse=True):
+            text = re.sub(re.escape(expression), '', text, flags=re.I)
+        if any(term.search(text) for term in terms):
+            raise Refusal('forbidden term in outgoing copy')
+
+    scan(folder.name)
+    count = 0
+    def fail(error):
+        raise error
+    for directory, dirs, files in os.walk(folder, followlinks=False, onerror=fail):
         for name in dirs + files:
-            q = pathlib.Path(dir) / name
-            rel = str(q.relative_to(sandbox))
-            if q.is_symlink() or not (q.is_file() or q.is_dir()): raise ValueError('non-regular object')
-            if any(c in rel for c in '\t\r\n'): raise ValueError('multiline/tabbed name')
-            check(rel)
-            if not q.is_file(): continue
-            if q.suffix.lower() not in ('.md', '.tsv', '.txt'): raise ValueError('non-text extension')
-            txt = q.read_text(encoding='utf-8')
-            if txt.lstrip().startswith('%PDF-') or any(ord(c)<32 and c not in '\n\r\t\x0c' for c in txt):
-                raise ValueError('content binary')
-            check(txt)
-except (OSError, UnicodeError, ValueError) as e:
-    print('REFUSED :', str(e), file=sys.stderr)
-    raise SystemExit(1)
-print('Keeps compliant sub uid', os.geteuid())
+            path = safe(Path(directory) / name)
+            scan(str(path.relative_to(folder)))
+            if not (path.is_dir() or stat.S_ISREG(path.stat().st_mode)):
+                raise Refusal('non-regular object forbidden')
+            if path.is_dir():
+                continue
+            if path.suffix.lower() == '.key':
+                raise Refusal('credential file in outgoing copy')
+            data = fs.read(path)
+            text = data.decode('utf-8')
+            if any(ord(c) < 32 and c not in '\n\r\t\f' for c in text):
+                raise Refusal('binary content forbidden')
+            scan(text)
+            count += 1
+    if not count:
+        raise Refusal('empty outgoing folder')
+    return count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('terms', type=Path)
+    parser.add_argument('folder', type=Path)
+    parser.add_argument('--private', type=Path, required=True, help='private run folder, excluded from every mission')
+    args = parser.parse_args()
+    try:
+        print('Outgoing text files checked:', check(args.terms, args.folder, args.private))
+    except (OSError, ValueError) as error:
+        parser.exit(1, 'REFUSED: ' + (str(error) if isinstance(error, Refusal) else 'unsafe outgoing input') + '\n')
+
+
+if __name__ == '__main__':
+    main()

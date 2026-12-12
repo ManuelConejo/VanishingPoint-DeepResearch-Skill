@@ -12,6 +12,7 @@ cap: 60                                  # optional: safety cap on calls
 keys: <VARIABLE_1>, <VARIABLE_2>         # optional: resolved by key() (env NAME, ~/.config/vp/<name in lowercase>.key ; KEYS.md), never required, never displayed
 useful_when: <e1>=<when this free-key source would probably have brought something: words of the question> ; <e2>=<...>   # optional: one entry per FREE-key source (never paid nor under a restrictive licence) ; read by tools/check_keys.py --suggest (lexical matching, at most 2 suggestions per run)
 access: <e1>=api, <e2>=page              # required: access level of every declared engine (ACCESS-POLICY.md) ; the gateway applies level-2 pacing to `page`
+access_hosts: <e3>=<domain>|<alias>                # optional domains, including subdomains; blocked modes also match literal dotted/hyphenated host components; unrelated domains need declarations
 disabled: <e3>=tos_forbidden, <e4>=technical_block   # optional: sources listed but never called, with their reason
 ```
 

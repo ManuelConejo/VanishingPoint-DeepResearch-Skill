@@ -12,6 +12,7 @@ keys: OPENALEX_KEY, FRED_API_KEY, VP_CONTACT         # optional ; FRED without k
 useful_when: fred=US macroeconomic series, rates, inflation, GDP, unemployment, point-in-time values, data revisions, ALFRED ; openalex=broad searches, working papers, citation chaining   # free-key sources ; read by tools/check_keys.py --suggest
 access: econbiz=api, openalex=api, crossref=api, europepmc=api, arxiv=api, edgar=api, fred=api, dbnomics=page, ecb=api, eurostat=api, worldbank=api, worldbank-wds=api, imf=api, oecd=api, bis=api, insee-bdm=api, opencitations=api, unpaywall=api   # ACCESS-POLICY.md (DBnomics: named example of level 2, rate not published -> level-2 pacing)
 disabled: ssrn=tos_forbidden, yahoo=tos_forbidden, repec-ideas=technical_block, cepr=technical_block, econlit=technical_block, scopus=technical_block, xbrl-us=technical_block   # listed, not called ; reason under "Set aside"
+access_hosts: ssrn=ssrn.com, yahoo=yahoo.com
 ```
 
 Date bound: the day before T on the provider side, then local re-check of every known date < T (gateway rule).

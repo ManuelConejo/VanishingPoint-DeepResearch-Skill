@@ -149,13 +149,11 @@ resumed run keeps the same gateway counter. The command-line tools not used by t
 
 ## Mechanism survey
 
-The optional `mechanisms/` mode uses the code and cs-ai plugin keys, the same
-`code_sources.key()` / `read_token()` rule and the active `VP_KEY_BROKER`. It has
-no separate key variables or key options. GitHub content search without
-`VP_GITHUB_TOKEN` is skipped; keyless search remains available. Missing
-`OPENALEX_KEY` degrades paper access and is recorded by name. Persistent
-per-service locks stop calls after refusals. The initial announcement includes
-git, the host's contradictor families and declared agent network, sub-agents
-and web search. The delivered index carries computed Source coverage and
-free-registration suggestions. The paper database keeps its own contract and
-does not use the VP gateway in this version.
+The optional `mechanisms/` mode uses the existing gateway and plugin keys, with
+`code_sources.key()` / `read_token()` and the active `VP_KEY_BROKER`. It has no
+separate key variables or options. GitHub content search without
+`VP_GITHUB_TOKEN` is skipped; keyless search and fixed-commit repository reads
+remain available within anonymous service quotas and normal access/date checks. Never pass keys, secret environment variables or the private
+folder to a mission. Direct public-page retrieval uses `mechanisms/tools/source.py`
+without credentials; it reuses `sources._common.user_agent()` for `VP_CONTACT` and shares
+one access/cache workspace across missions and Gap Chase rounds.
