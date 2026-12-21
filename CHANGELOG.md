@@ -83,3 +83,9 @@ Entries before v0.6.28 are in the git history of this file (complete up to v0.6.
 - Search all Europe PMC preprints with `search-biorxiv`, keeping dates and withdrawal signals. Outside openRxiv, use Europe PMC dates even when Crossref has no record. If openRxiv version checks fail during an outage, report a provider error even for mixed results.
 - Resolve PMID-only sources through PubMed for Crossref retraction checks and report unresolved checks as unknown.
 - Distinguish outages from access barriers and missing pages. HTTP 402 and 451 now also lock the host in the mechanism survey. Use `source.py fetch --retry-outage` with a fresh destination after a timeout or HTTP 5xx.
+
+## v0.8.3 - 2026-12-21 - arXiv source fallbacks
+
+- Record unreadable arXiv sources in `meta.json` and try HTML then PDF for the same version. Policy refusals remain terminal.
+- Skip large figures without copying their contents and accept tar archives ending on a block boundary with zero or one end block. Keep source and decompression limits.
+- Keep HTML cleanup linear on malformed pages and report unreadable JSON metadata while continuing eligible full-text fallbacks. Record invalid publication dates and refused command-line identifiers in `meta.json`. Write `meta.json` atomically and keep the report writable when an identifier carries non-UTF-8 bytes, so a valid report is never truncated, treat out-of-range arXiv version dates as undatable, and bound version numbers instead of converting them.

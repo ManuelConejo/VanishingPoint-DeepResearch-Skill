@@ -55,6 +55,10 @@ class FetchRefused(ValueError):
     """Terminal refusal, propagated through all fallback routes to meta.json."""
 
 
+class UnreadableEprint(ValueError):
+    """Invalid or unsupported source content. Other formats remain eligible."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     # Return the response without following Location or consuming the body.
     def http_error_302(self, req, fp, code, msg, headers):
@@ -185,13 +189,94 @@ def get(url, accept=None):
             _last[key] = time.time()
 
 
+_BLOCK = re.compile(r"<(script|style|nav|header|footer)", re.I)
+_MATH = re.compile(r"<math", re.I)
+_ALT = re.compile(r'alttext="', re.I)
+_MATH_END = re.compile(r"</math>", re.I)
+
+
+def _without_blocks(text):
+    parts = []
+    pos = start = 0
+    missing = set()
+    tag_end = -1
+    while True:
+        opening = _BLOCK.search(text, pos)
+        if not opening:
+            break
+        pos = opening.end()
+        name = opening[1].lower()
+        if name in missing:
+            continue
+        # Several malformed openings may share one '>'. Search each suffix
+        # for a closing tag only once per kind if it is missing.
+        if tag_end < pos:
+            tag_end = text.find(">", pos)
+            if tag_end < 0:
+                break
+        closing = re.compile("</" + opening[1] + ">", re.I).search(text, tag_end + 1)
+        if not closing:
+            missing.add(name)
+            continue
+        parts.append(text[start:opening.start()])
+        start = pos = closing.end()
+    parts.append(text[start:])
+    return " ".join(parts)
+
+
+def _math_alttext(text):
+    parts = []
+    start = pos = 0
+    while True:
+        opening = _MATH.search(text, pos)
+        if not opening:
+            break
+        end = text.find(">", opening.end())
+        if end < 0:
+            break
+        pos = end + 1
+        # The old greedy match preferred the last usable attribute. Only
+        # the last can lack a closing quote before '>' (or contain '>').
+        previous = last = None
+        for attr in _ALT.finditer(text, opening.end(), end):
+            previous, last = last, attr
+        if not last:
+            continue
+        quote = text.find('"', last.end())
+        tag_end = text.find(">", quote + 1) if quote >= 0 else -1
+        closing = _MATH_END.search(text, tag_end + 1) if tag_end >= 0 else None
+        if closing:
+            parts.extend((text[start:opening.start()], text[last.end():quote]))
+            start = pos = closing.end()
+            continue
+        # The previous value is guaranteed a quote before '>'. No later
+        # opening can match: its delimiters would also complete the last one.
+        if previous:
+            closing = _MATH_END.search(text, end + 1)
+            if closing:
+                quote = text.find('"', previous.end(), end)
+                parts.extend((text[start:opening.start()], text[previous.end():quote]))
+                start = closing.end()
+        break
+    parts.append(text[start:])
+    return " ".join(parts)
+
+
 def html_to_text(b):
-    t = b.decode("utf-8", "replace")
-    t = re.sub(r"(?is)<(script|style|nav|header|footer)[^>]*>.*?</\1>", " ", t)
-    t = re.sub(r"(?i)<math[^>]*alttext=\"([^\"]*)\"[^>]*>.*?</math>", r" \1 ", t, flags=re.S)
+    t = _math_alttext(_without_blocks(b.decode("utf-8", "replace")))
     t = re.sub(r"(?i)</(p|div|h\d|li|tr|caption|figcaption|section|table)>", "\n", t)
-    t = re.sub(r"(?i)<(br|/td|/th)[^>]*>", " | ", t)
-    t = re.sub(r"<[^>]+>", " ", t)
+    # Include comments in ordinary markup as before. Every '<' in the
+    # prefix has a terminator, so neither substitution can retry at EOF.
+    end = t.rfind(">") + 1
+    tags = re.sub(r"(?i)<(br|/td|/th)[^>]*>", " | ", t[:end])
+    end_tags = tags.rfind(">") + 1
+    t = re.sub(r"<[^>]+>", " ", tags[:end_tags]) + tags[end_tags:] + t[end:]
+    # Keep decimal conversion linear even on Python without an int digit limit.
+    def decimal_entity(match):
+        digits = match[1].lstrip("0") or "0"
+        return "&#" + digits + ";" if len(digits) <= 7 else "\ufffd"
+
+    t = re.sub(r"&#([0-9]{8,});?", decimal_entity, t)
     t = html.unescape(t)
     t = re.sub(r"[ \t\r\f\v]+", " ", t)
     return re.sub(r"\n\s*\n+", "\n\n", t).strip()
@@ -211,7 +296,6 @@ MAX_EPRINT_BYTES = 100 * 1024 * 1024
 MAX_TAR_MEMBERS = 4096
 MAX_TEX_BYTES = 20 * 1024 * 1024
 TEX_MEMBER_LIMIT = 5_000_000
-SKIPPED_MEMBER_LIMIT = 10 * 1024 * 1024
 ZERO_BLOCK = bytes(512)
 POSIX_TAR_MAGIC = b"ustar\0" + b"00"
 
@@ -219,7 +303,7 @@ POSIX_TAR_MAGIC = b"ustar\0" + b"00"
 def _tar_octal(field):
     digits = field.strip(b" \0")
     if not re.fullmatch(b"[0-7]+", digits):
-        raise FetchRefused("invalid arXiv tar octal field")
+        raise UnreadableEprint("invalid arXiv tar octal field")
     return int(digits, 8)
 
 
@@ -234,68 +318,67 @@ def latex_from_eprint(data):
                     if not chunk:
                         break
                     if len(chunk) > remaining:
-                        raise FetchRefused(f"arXiv decompressed size exceeds {MAX_EPRINT_BYTES} bytes")
+                        raise UnreadableEprint(f"arXiv decompressed size exceeds {MAX_EPRINT_BYTES} bytes")
                     expanded.write(chunk)
                 data = expanded.getvalue()
         if b"\0" in data[:512] or data[257:262] == b"ustar":
             return _latex_from_tar(data)
         if len(data) > MAX_TEX_BYTES:
-            raise FetchRefused(f"arXiv source size exceeds {MAX_TEX_BYTES} bytes")
+            raise UnreadableEprint(f"arXiv source size exceeds {MAX_TEX_BYTES} bytes")
         t = data.decode("utf-8", "replace")
         return t if r"\begin{document}" in t or r"\section" in t else None
-    except FetchRefused:
+    except UnreadableEprint:
         raise
     except Exception as exc:
-        raise FetchRefused(f"invalid arXiv e-print: {exc}") from exc
+        raise UnreadableEprint(f"invalid arXiv e-print: {exc}") from exc
 
 
 def _latex_from_tar(data):
     # Inspect raw headers before any PAX, GNU sparse or long-name processing.
     texs = {}
     total = offset = count = 0
-    while True:
+    while offset < len(data):
         header = data[offset:offset + 512]
         offset += 512
-        if header == ZERO_BLOCK and data[offset:offset + 512] == ZERO_BLOCK:
+        if header == ZERO_BLOCK and (offset == len(data) or data[offset:offset + 512] == ZERO_BLOCK):
             break
         count += 1
         if count > MAX_TAR_MEMBERS:
-            raise FetchRefused(f"arXiv tar exceeds {MAX_TAR_MEMBERS} members")
+            raise UnreadableEprint(f"arXiv tar exceeds {MAX_TAR_MEMBERS} members")
         if len(header) != 512:
-            raise FetchRefused("truncated arXiv tar header")
+            raise UnreadableEprint("truncated arXiv tar header")
         checksum = sum(header[:148]) + 8 * 32 + sum(header[156:])
         if _tar_octal(header[148:156]) != checksum:
-            raise FetchRefused("invalid arXiv tar checksum")
+            raise UnreadableEprint("invalid arXiv tar checksum")
         kind = header[156:157]
         if kind not in (b"0", b"\0", b"5"):
-            raise FetchRefused(f"unsupported arXiv tar type {kind!r}")
+            raise UnreadableEprint(f"unsupported arXiv tar type {kind!r}")
         size = _tar_octal(header[124:136])
         magic = header[257:265]
         if magic not in (POSIX_TAR_MAGIC, b"ustar  \0"):
-            raise FetchRefused("expected arXiv ustar header")
+            raise UnreadableEprint("expected arXiv ustar header")
         name = header[:100].partition(b"\0")[0]
         if not name:
-            raise FetchRefused("empty arXiv tar name")
+            raise UnreadableEprint("empty arXiv tar name")
         if kind == b"5":
             if size:
-                raise FetchRefused("nonzero arXiv tar directory size")
+                raise UnreadableEprint("nonzero arXiv tar directory size")
             continue
         if magic == POSIX_TAR_MAGIC:  # Old GNU stores metadata here instead of a prefix.
             prefix = header[345:500].partition(b"\0")[0]
             if prefix:
                 name = prefix + b"/" + name
         keep = name.endswith((b".tex", b".bbl"))
-        limit = TEX_MEMBER_LIMIT if keep else SKIPPED_MEMBER_LIMIT
-        if size >= limit:
-            raise FetchRefused(f"arXiv tar member outside size limit (< {limit} bytes)")
+        if keep and size >= TEX_MEMBER_LIMIT:
+            raise UnreadableEprint(f"arXiv tar member outside size limit (< {TEX_MEMBER_LIMIT} bytes)")
         start = offset
         offset += (size + 511) // 512 * 512
         if offset > len(data):
-            raise FetchRefused("truncated arXiv tar member")
+            raise UnreadableEprint("truncated arXiv tar member")
         if keep:
             total += size + len(name)
             if total > MAX_TEX_BYTES:
-                raise FetchRefused(f"arXiv cumulative source size exceeds {MAX_TEX_BYTES} bytes")
+                raise UnreadableEprint(f"arXiv cumulative source size exceeds {MAX_TEX_BYTES} bytes")
             texs[name.decode("utf-8", "replace")] = data[start:start + size].decode("utf-8", "replace")
     if not texs:
         return None
@@ -317,6 +400,8 @@ def before_T(d):
     m = re.match(r"(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?", str(d or ""))
     if not m: return False
     y, mo, da = int(m.group(1)), int(m.group(2) or 12), m.group(3)
+    if y < 2:
+        raise ValueError("invalid publication year")
     up = dt.date(y, mo, int(da)) if da else (dt.date(y + mo // 12, mo % 12 + 1, 1) - dt.timedelta(days=1))
     return up < T
 
@@ -345,14 +430,19 @@ def arxiv_versions(base):
     for v in root.iter("{http://arxiv.org/OAI/arXivRaw/}version"):
         try:
             out.append((int(v.get("version", "v0")[1:]), email.utils.parsedate_to_datetime(v.findtext("{http://arxiv.org/OAI/arXivRaw/}date")).astimezone(dt.timezone.utc).date()))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):    # OverflowError: year 9999 shifted by a timezone, or an absurd offset
             return None                                   # an undatable version: nothing can be pinned
     return sorted(out)
 
 
-def via_arxiv(aid, out):
+ARXIV_ID = re.compile(r"(?i:arxiv:)?([0-9]{4}\.[0-9]{4,5}|[A-Za-z][A-Za-z.-]{0,31}/[0-9]{7})(?:v([1-9][0-9]{0,8}))?", re.ASCII)
+
+
+def via_arxiv(aid, out, eprint_errors=None):
     """The last version submitted before T (arXivRaw dates); an explicit vN is a ceiling. LaTeX -> HTML -> PDF of THAT version only."""
-    m = re.fullmatch(r"(.+?)(?:v(\d+))?", re.sub(r"^arxiv:", "", aid.strip(), flags=re.I))
+    m = ARXIV_ID.fullmatch(aid)
+    if not m:
+        return refuse("REFUSED", "invalid arXiv identifier")
     base, want = m.group(1), m.group(2)
     vs = arxiv_versions(base)
     if vs is None:
@@ -372,7 +462,12 @@ def via_arxiv(aid, out):
     else:
         s, ct, b, _ = get(f"https://arxiv.org/e-print/{vid}")
         if s == 200 and b and not b.startswith(b"%PDF"):
-            tex = latex_from_eprint(b)
+            try:
+                tex = latex_from_eprint(b)
+            except UnreadableEprint as exc:
+                tex = None
+                if eprint_errors is not None:
+                    eprint_errors[vid] = str(exc)
             if tex and len(tex) > 2000:
                 r = write(out, tex, "arxiv-latex", f"https://arxiv.org/e-print/{vid}")
         if not r:
@@ -387,6 +482,37 @@ def via_arxiv(aid, out):
     return dict(r, **pin) if r else refuse("SOURCE-UNAVAILABLE", f"arXiv {vid} (last version before T): no LaTeX, HTML nor PDF obtained", **pin)
 
 
+def _object(value):
+    if not isinstance(value, dict):
+        raise ValueError("expected JSON object")
+    return value
+
+
+def _records(value):
+    if not isinstance(value, list):
+        raise ValueError("expected JSON array")
+    for item in value:
+        _object(item)
+    return value
+
+
+def _strings(record, *keys):
+    for key in keys:
+        value = record.get(key)
+        if value is not None:
+            if not isinstance(value, str):
+                raise ValueError(f"invalid {key}")
+            value.encode("utf-8")  # Reject lone surrogates before writing meta.json.
+
+
+def _date_field(record, key):
+    _strings(record, key)
+    value = record.get(key)
+    if value and not re.match(r"\d{4}", value):
+        raise ValueError(f"invalid {key}")
+    return before_T(value) if T is not None else False  # Also validates calendar dates.
+
+
 def epmc_record(query):
     attempts = []
     url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search?" + urllib.parse.urlencode(
@@ -395,8 +521,14 @@ def epmc_record(query):
     if failure:
         return refuse("SOURCE-UNAVAILABLE", attempts[0] + ", publication date unverified", attempts=attempts)
     try:
-        res = json.loads(data)["resultList"].get("result", [])
-    except (ValueError, KeyError, TypeError, AttributeError):
+        results = _object(_object(json.loads(data))["resultList"])
+        res = _records(results["result"])
+        for row in res:
+            _strings(row, "pmcid", "isOpenAccess")
+            _date_field(row, "firstPublicationDate")
+            if "reason" in row or (row.get("pmcid") and not re.fullmatch(r"PMC[0-9]+", row["pmcid"])):
+                raise ValueError("invalid Europe PMC record")
+    except (ValueError, KeyError, RecursionError):
         return refuse("SOURCE-UNAVAILABLE", "Europe PMC metadata unreadable, publication date unverified")
     return next((r for r in res if r.get("pmcid") and r.get("isOpenAccess") == "Y"), None) or next((r for r in res if r.get("pmcid")), None)
 
@@ -472,10 +604,15 @@ def via_pmc_bucket(pmcid, out, fp, attempts):
         if failure == "barrier": break
         if failure: continue
         try:
-            card = json.loads(raw)
-        except ValueError:
-            card = None
-        if not isinstance(card, dict):
+            card = _object(json.loads(raw))
+            _strings(card, "license_code", "doi", "title", "xml_md5", "md5_xml")
+            if not isinstance(card.get("pmid"), int):
+                _strings(card, "pmid")
+            if isinstance(card.get("is_retracted"), (list, dict)):
+                raise ValueError("invalid retraction flag")
+            if card.get("md5") is not None:
+                _strings(_object(card["md5"]), name + ".xml", "xml")
+        except (ValueError, RecursionError):
             attempts[-1] += " invalid metadata"
             continue
         meta = {k: card.get(k) for k in ("license_code", "doi", "pmid", "title")}
@@ -510,19 +647,32 @@ def via_pmc_bucket(pmcid, out, fp, attempts):
 RXIV_HOSTS = {"biorxiv": "www.biorxiv.org", "medrxiv": "www.medrxiv.org"}
 
 
-def via_rxiv(doi, out):
+def via_rxiv(doi, out, metadata_errors=None):
     """bioRxiv / medRxiv: the version is pinned on api.biorxiv.org (last posted before T). Its full text (PDF, JATS XML) is served only by
     www.biorxiv.org / www.medrxiv.org, never called (robots.txt disallows AI crawlers; plugins/biology.md); the Europe PMC copy of a preprint
     is of unknown version. So: no full text, the reason names the version; the verifier reads that version's abstract through the gateway."""
     doi = re.sub(r"v\d+$", "", doi.strip().lower())
+    errors = []
     for server in (["medrxiv", "biorxiv"] if len(doi.rsplit(".", 1)[-1]) == 8 else ["biorxiv", "medrxiv"]):
         s, ct, d, _ = get(f"https://api.biorxiv.org/details/{server}/{doi}/na/json")
         if s != 200:
             return refuse("SOURCE-UNAVAILABLE", f"api.biorxiv.org answered {s or ct[:60]}: versions not datable, nothing read")
-        coll = sorted(json.loads(d).get("collection") or [], key=lambda v: int(v["version"]) if str(v.get("version", "")).isdigit() else 0)
+        try:
+            coll = _records(_object(json.loads(d))["collection"])
+            for row in coll:
+                version = row.get("version")
+                if (not isinstance(version, (str, int)) or not re.fullmatch("[0-9]{1,9}", str(version))
+                        or not row.get("date")):
+                    raise ValueError("invalid version or date")
+            coll.sort(key=lambda row: int(row["version"]))
+            seen = [row for row in coll if _date_field(row, "date")]
+        except (ValueError, KeyError, RecursionError):
+            errors.append(f"api.biorxiv.org {server} metadata unreadable")
+            if metadata_errors is not None:
+                metadata_errors.append(errors[-1])
+            continue
         if not coll:
             continue
-        seen = [v for v in coll if before_T(v.get("date"))]
         if not seen:
             return refuse("REFUSED", f"no {server} version of {doi} posted before T {T} (v1: {coll[0].get('date')})", server=server)
         v = seen[-1]
@@ -530,18 +680,21 @@ def via_rxiv(doi, out):
                       f"on {RXIV_HOSTS[server]} (robots.txt disallows AI crawlers, never called): no legitimate version-pinned copy, abstract of "
                       "that version through the gateway", server=server, version="v" + str(v.get("version")), version_date=v.get("date"),
                       versions_total=len(coll), later_versions_masked=len(seen) < len(coll))
-    return refuse("SOURCE-UNAVAILABLE", f"{doi}: not found on api.biorxiv.org")
+    return refuse("SOURCE-UNAVAILABLE", "; ".join(errors) or f"{doi}: not found on api.biorxiv.org")
 
 
-def via_doi(doi, out):
+def via_doi(doi, out, eprint_errors=None, metadata_errors=None):
+    if metadata_errors is None:
+        metadata_errors = []
     m = re.match(r"10\.48550/arxiv\.(.+)", doi, re.I)
     if m:
-        return via_arxiv(m.group(1), out)
+        return via_arxiv(m.group(1), out, eprint_errors)
     if re.match(r"10\.(1101|64898)/(\d{4}\.\d{2}\.\d{2}\.)?\d{6,8}(v\d+)?$", doi):
-        return via_rxiv(doi, out)        # terminal: Europe PMC / Unpaywall would serve the latest or the published version
+        return via_rxiv(doi, out, metadata_errors)        # terminal: Europe PMC / Unpaywall would serve the latest or the published version
     last = None
     rec = None if PDF_ONLY else epmc_record(f'DOI:"{doi}"')
     if rec and "reason" in rec:
+        metadata_errors.append(rec["reason"])
         last, rec = rec, None
     if rec:
         r = via_epmc(rec["pmcid"], out, rec)
@@ -553,8 +706,37 @@ def via_doi(doi, out):
     s, ct, d, _ = get(f"https://api.unpaywall.org/v2/{urllib.parse.quote(doi)}?email={urllib.parse.quote(CONTACT)}")
     if s != 200:
         return last or refuse("SOURCE-UNAVAILABLE", "Unpaywall " + http_failure(s))
-    u = json.loads(d)
-    locs = [l for l in [u.get("best_oa_location")] + (u.get("oa_locations") or []) if l]
+    try:
+        u = _object(json.loads(d))
+        if not any(key in u for key in ("best_oa_location", "oa_locations", "published_date")):
+            raise ValueError("missing Unpaywall fields")
+    except (ValueError, RecursionError):
+        metadata_errors.append("Unpaywall metadata unreadable")
+        return refuse("SOURCE-UNAVAILABLE", metadata_errors[-1])
+    # A bad publisher date does not prevent independent arXiv or PMC checks.
+    try:
+        published = _date_field(u, "published_date")
+    except ValueError:
+        published = None
+        metadata_errors.append("Unpaywall publication date unreadable")
+        last = refuse("SOURCE-UNAVAILABLE", metadata_errors[-1])
+    locations = u.get("oa_locations", [])
+    if not isinstance(locations, list):
+        metadata_errors.append("Unpaywall locations unreadable")
+        last = refuse("SOURCE-UNAVAILABLE", metadata_errors[-1])
+        locations = []
+    locs = []
+    if u.get("best_oa_location") is not None:
+        locations.insert(0, u["best_oa_location"])
+    for loc in locations:
+        try:
+            _strings(_object(loc), "url_for_landing_page", "url_for_pdf", "url", "version")
+        except ValueError:
+            if "Unpaywall location unreadable" not in metadata_errors:
+                metadata_errors.append("Unpaywall location unreadable")
+            last = refuse("SOURCE-UNAVAILABLE", "Unpaywall location unreadable")
+            continue
+        locs.append(loc)
     tried = {rec["pmcid"]} if rec else set()
     for loc in locs:
         for url in (loc.get("url_for_landing_page"), loc.get("url_for_pdf"), loc.get("url")):
@@ -563,13 +745,25 @@ def via_doi(doi, out):
             k = (a or p) and (a or p).group(1)
             if not k or k in tried:
                 continue
+            if a:
+                try:
+                    base, _, version = k.partition("v")
+                    if not base.strip() or "\n" in base:
+                        raise ValueError("missing arXiv identifier")
+                    if version and not re.fullmatch(r"[0-9]{1,9}", version):
+                        raise ValueError("arXiv version out of range")
+                except ValueError:
+                    last = refuse("SOURCE-UNAVAILABLE", "Unpaywall arXiv identifier unreadable")
+                    continue
             tried.add(k)
-            r = via_arxiv(k, out) if a else via_epmc(k, out)     # arXiv: version pinned before T, whatever the journal date; PMC: its date rule
+            r = via_arxiv(k, out, eprint_errors) if a else via_epmc(k, out)     # arXiv: version pinned before T, whatever the journal date; PMC: its date rule
             if ok(r) or (r and r.get("is_retracted")):
                 return r
             if not last or not last.get("attempts"): last = r or last
     pd = u.get("published_date")
-    if not before_T(pd):    # a publisher or repository copy is dated by the article: published on/after T or undated -> not read
+    if published is None:
+        return refuse("SOURCE-UNAVAILABLE", "Unpaywall publication date unreadable")
+    if not published:    # a publisher or repository copy is dated by the article: published on/after T or undated -> not read
         if last and last.get("attempts"): return last
         return refuse("REFUSED", f"{doi}: published {pd or 'date unknown'} (Unpaywall), not before T {T}: publisher copy not read") if locs else last
     for loc in locs:
@@ -624,6 +818,33 @@ def write_pdf(out, data, method, url):
             "note": "no extractable text (scan, or pypdf not installed): the agent reads source.pdf directly"}
 
 
+def dumps_meta(record, indent=None):
+    """JSON text that can always be encoded: an identifier read from argv may carry lone surrogates (non-UTF-8 bytes),
+    which ensure_ascii=False cannot encode; the ASCII escape form is still read back as the same string."""
+    text = json.dumps(record, ensure_ascii=False, indent=indent)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(record, ensure_ascii=True, indent=indent)
+    return text
+
+
+def write_meta(path, record):
+    """Atomic: a failure while writing must never destroy a valid meta.json (temporary file in the same directory, then os.replace)."""
+    text = dumps_meta(record, indent=1)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def main():
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
@@ -632,14 +853,27 @@ def main():
     ap.add_argument("--T", default=None, help="date of the question YYYY-MM-DD: only versions dated before T are read; absent -> no full text")
     ap.add_argument("--pdf-only", action="store_true", help="use only the PDF (sources available as PDF only)")
     a = ap.parse_args()
+    if a.arxiv is not None:
+        identifier, valid = a.arxiv, ARXIV_ID.fullmatch(a.arxiv)
+    elif a.pmcid is not None:
+        identifier, valid = a.pmcid, re.fullmatch(r"PMC[0-9]{1,32}", a.pmcid)
+    else:
+        identifier = a.doi
+        valid = len(identifier) <= 2048 and identifier.isprintable() and re.fullmatch(r"10\.[0-9]+(?:\.[0-9]+)*/\S+", identifier)
     os.makedirs(a.out, exist_ok=True)
     mp = os.path.join(a.out, "meta.json")
+    metadata_errors = []
     try:
-        with open(mp) as f: m = json.load(f)
-    except (OSError, ValueError):
+        with open(mp) as f: m = _object(json.load(f))
+        _strings(m, "status", "id", "T", "T_rule")
+        json.dumps(m, ensure_ascii=False).encode("utf-8")
+    except OSError:
         m = {}
-    if str(m.get("status", "")).startswith("OK") and m.get("T") and m.get("T") == a.T and m.get("T_rule") and m.get("id") == (a.arxiv or a.doi or a.pmcid):
-        print(json.dumps(m, ensure_ascii=False)); return
+    except (ValueError, RecursionError):
+        metadata_errors.append("cached meta.json unreadable")
+        m = {}
+    if valid and str(m.get("status", "")).startswith("OK") and m.get("T") and m.get("T") == a.T and m.get("T_rule") and m.get("id") == identifier:
+        print(dumps_meta(m)); return
     for f in ("source.txt", "source.pdf"):          # a copy fetched for another T (or before the T rule) is never reused
         if os.path.exists(os.path.join(a.out, f)):
             os.remove(os.path.join(a.out, f))
@@ -650,17 +884,29 @@ def main():
         T = dt.date.fromisoformat(a.T[:10]) if a.T else None
     except ValueError:
         T = None
-    if T is None:
+    eprint_errors = {}  # Preserve diagnostics even if Unpaywall selects a different copy.
+    if not valid:
+        r = refuse("REFUSED", "invalid identifier")
+    elif T is None:
         r = refuse("REFUSED", "no valid date T: full text refused (the latest versions may postdate the question); abstract only, through the gateway")
     else:
         try:
-            r = (via_arxiv(a.arxiv, a.out) if a.arxiv else via_epmc(a.pmcid, a.out) if a.pmcid else via_doi(a.doi, a.out))
+            if a.arxiv:
+                r = via_arxiv(a.arxiv, a.out, eprint_errors)
+            elif a.pmcid:
+                r = via_epmc(a.pmcid, a.out)
+            else:
+                r = via_doi(a.doi, a.out, eprint_errors, metadata_errors)
         except FetchRefused as exc:
             r = refuse("REFUSED", str(exc))
         r = r or refuse("SOURCE-UNAVAILABLE", "no usable free copy found")
-    r.update({"id": a.arxiv or a.doi or a.pmcid, "T": a.T, "T_rule": "versions dated before T only", "seconds": round(time.time() - t0, 1)})
-    with open(mp, "w") as f: json.dump(r, f, ensure_ascii=False, indent=1)
-    print(json.dumps(r, ensure_ascii=False))
+    if metadata_errors:
+        r["metadata_errors"] = metadata_errors
+    if eprint_errors:
+        r["eprint_errors"] = eprint_errors
+    r.update({"id": identifier, "T": a.T, "T_rule": "versions dated before T only", "seconds": round(time.time() - t0, 1)})
+    write_meta(mp, r)
+    print(dumps_meta(r))
 
 
 if __name__ == "__main__":
