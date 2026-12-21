@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Zenodo REST (keyless): search-zenodo, read zenodo:<record id>."""
-import html
 import re
 import urllib.error, urllib.parse, urllib.request
-from sources._common import date_upper, jget, law_ok
+from sources._authors import byline
+from sources._common import abstract_text, date_upper, jget, law_ok
 from sources._common import RELATED_ONLY, value
 
 
@@ -20,9 +20,10 @@ def zenodo_item(h, B, with_abstract=False):
     rt = m.get('resource_type') or {}
     it = {'id': f"zenodo:{h['id']}", 'zenodo': h['id'], 'doi': h.get('doi') or m.get('doi'), 'title': title, 'year': str(m.get('publication_date'))[:4],
           'date': m.get('publication_date'), 'date_deposited': str(h.get('created'))[:10], 'journal': 'Zenodo', 'type': rt.get('subtype') or rt.get('type'),
+          'authors': [byline(c['name'], affiliation=c.get('affiliation'), orcid=c.get('orcid')) for c in m.get('creators') or [] if c and c.get('name')],
           'first_author': ((m.get('creators') or [{}])[0]).get('name'), 'version': m.get('version'), 'licence': (m.get('license') or {}).get('id'),
           'url': (h.get('links') or {}).get('self_html'), 'metadata': 'unchanged since before T' if fresh else 'updated on/after T: description masked, title as now'}
-    if with_abstract: it['abstract'] = ' '.join(html.unescape(re.sub('<[^>]+>', ' ', m.get('description') or '(no description available)')).split())[:6000] if fresh else '(masked: metadata updated on/after T)'
+    if with_abstract: it['abstract'] = abstract_text(m.get('description') or '(no description available)') if fresh else '(masked: metadata updated on/after T)'
     return it
 
 

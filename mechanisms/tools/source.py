@@ -7,7 +7,7 @@ destinations outside RUN, redirects, nonpublic addresses, binary formats and tru
 All missions share RUN: URL cache, per-host serialization and a two-second cadence.
 Reuses verified receipts and bytes, even offline. No local-address override exists.
 Text and HTML only; seek a verified text counterpart for other formats. Refusals
-(401/403/429), challenges, login and paywalls lock the host in RUN/access.json. Only a dated --lift-stop decision can unlock; Retry-After still applies.
+(401/402/403/429/451), challenges, login and paywalls lock the host in RUN/access.json. Only a dated --lift-stop decision can unlock; Retry-After still applies.
 The host guard waits for at least pacing plus transport time; a timeout has no effect, retry later.
 POSIX flock recovers after a crash.
 Without flock retrieval is refused explicitly; no unsafe locking fallback is used.
@@ -26,6 +26,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 from pathlib import Path
 import socket
 import sys
@@ -242,7 +243,7 @@ def lift_stop(url, work, reason):
     # Existing receipts and attempted URL entries are deliberately unchanged.
 
 
-def _fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), event=None, reading='partial'):
+def _fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), event=None, reading='partial', retry_outage=False):
     url, host, port = normalized_url(url)
     if type(limit) is not int or limit <= 0 or not math.isfinite(timeout) or timeout <= 0:
         raise Refusal('positive byte and time limits required')
@@ -263,7 +264,11 @@ def _fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), event=None, r
                     safe(previous)
                     verified(fs, previous)
                     return previous
-                raise Refusal('cached unsuccessful attempt; host locked only after an access barrier; no automatic retry')
+                kind = cached.get('failure_kind', 'unclassified')
+                if not (retry_outage and cached['status'] == 'failed' and kind == 'outage'):
+                    hint = 'use --retry-outage with a new destination' if kind == 'outage' else 'no automatic retry'
+                    if state.get('locked'): hint = 'host locked, no automatic retry'
+                    raise Refusal(f"cached unsuccessful attempt ({kind}: {cached.get('reason')}); {hint}")
             if dest.exists():
                 raise Refusal('destination already exists; reuse cached source')
             if state.get('locked'):
@@ -338,7 +343,7 @@ def _fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), event=None, r
                     blocked = sc.access_block(b'', headers)
                 finally:
                     error.close()
-                blocked = blocked or {429: 'rate_limited', 401: 'login', 403: 'http_403'}.get(http_code)
+                blocked = blocked or {429: 'rate_limited', 401: 'login', 402: 'paywall', 403: 'http_403', 451: 'http_451'}.get(http_code)
                 if not blocked:
                     raise Refusal('HTTP failure ' + str(http_code) + '; URL unsuccessful') from None
             except sc.RedirectRefused:
@@ -346,7 +351,7 @@ def _fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), event=None, r
             except http.client.HTTPException:
                 raise Refusal('incomplete or invalid HTTP response; not full text') from None
             if blocked:
-                receipt.update(status='blocked', reason=blocked, http_code=http_code)
+                receipt.update(status='blocked', failure_kind='barrier', reason=blocked, http_code=http_code)
                 if retry_until is not None:
                     receipt['retry_until_utc'] = datetime.datetime.fromtimestamp(retry_until, datetime.timezone.utc).isoformat()
                 if raw is not None:
@@ -355,7 +360,7 @@ def _fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), event=None, r
                 if raw is not None:
                     fs.write(dest / 'source.bin', raw)
                 fs.save(dest / 'receipt.json', receipt)
-                state['pages'][key].update(status='blocked', reason=blocked)
+                state['pages'][key].update(status='blocked', failure_kind='barrier', reason=blocked)
             else:
                 try:
                     text = convert(raw, media, charset)
@@ -371,18 +376,29 @@ def _fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), event=None, r
         except Exception as error:
             # Handled failures affect only this URL. A process crash leaves the
             # pre-request interruption marker in place for owner review.
-            host_stop = blocked in ('login', 'http_403', 'rate_limited', 'bot_challenge', 'paywall')
+            host_stop = blocked in ('login', 'http_403', 'http_451', 'rate_limited', 'bot_challenge', 'paywall')
             reason = blocked if host_stop else str(error) if isinstance(error, Refusal) else 'input or transport failure'
+            timeouts = (TimeoutError, socket.timeout)
+            timeout_error = isinstance(error, timeouts) or isinstance(getattr(error, 'reason', None), timeouts)
+            if host_stop: kind = 'barrier'
+            elif timeout_error or 500 <= (http_code or 0) < 600: kind = 'outage'
+            elif http_code in (404, 410): kind = 'absent'
+            else: kind = 'failure'
+            if timeout_error and not host_stop:
+                reason = 'timeout'
+                if event is not None: event['status'] = reason
             state.update(last=time.time(), locked=host_stop, reason=reason if host_stop else None,
                          retry_until=retry_until or 0)
-            state['pages'][key].update(status='failed', reason=reason)
-            receipt.update(status='failed', reason=reason, http_code=http_code, stop=reason if host_stop else None)
+            state['pages'][key].update(status='failed', failure_kind=kind, reason=reason)
+            receipt.update(status='failed', failure_kind=kind, reason=reason, http_code=http_code, stop=reason if host_stop else None)
             if not dest.exists():
                 fs.mkdir(dest)
                 fs.save(dest / 'receipt.json', receipt)
             record()
+            if kind == 'outage':
+                raise Refusal(reason + ' (outage, use --retry-outage with a new destination)') from None
             raise
-        host_stop = blocked in ('login', 'http_403', 'rate_limited', 'bot_challenge', 'paywall')
+        host_stop = blocked in ('login', 'http_403', 'http_451', 'rate_limited', 'bot_challenge', 'paywall')
         state.update(last=time.time(), locked=host_stop, reason=blocked if host_stop else None,
                      retry_until=retry_until or 0)
         receipt['stop'] = state.get('reason')
@@ -393,7 +409,7 @@ def _fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), event=None, r
         return dest
 
 
-def fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), gap_id=None, reading='partial'):
+def fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), gap_id=None, reading='partial', retry_outage=False):
     if reading not in ('full', 'abstract', 'partial'):
         raise Refusal('explicit full, abstract or partial reading required')
     url, host, _ = normalized_url(url)
@@ -403,7 +419,7 @@ def fetch(url, dest, work, limit=4194304, timeout=20, plugins=(), gap_id=None, r
     event = dict(host=host, route='page', gap_id=gap_id, started=time.time(), sent=False,
                  user_agent=None, status='refused', stop=None)
     try:
-        result = _fetch(url, dest, work, limit, timeout, plugins, event, reading)
+        result = _fetch(url, dest, work, limit, timeout, plugins, event, reading, retry_outage)
         if not event['sent']: event['status'] = 'cached'
         return result
     except Exception:
@@ -475,7 +491,7 @@ def check_batch(registry, work):
             status = 'partial reading' if reading != 'full' else 'present'
         except Refusal as error:
             status = ('range absent' if str(error) == 'range absent' else
-                      'absent' if str(error) == 'passage absent from source range' else 'integrity')
+                      'absent' if str(error).startswith('passage absent from source range') else 'integrity')
         except (OSError, ValueError, KeyError, TypeError):
             status = 'integrity'
         results.append(dict(row, line=number, reading=reading, status=status))
@@ -506,8 +522,22 @@ def check(dest, quote, start=1, end=None):
     end = len(lines) if end is None else end
     if not 1 <= start <= end <= len(lines) or not quote.strip():
         raise Refusal('empty quote or invalid inclusive line range')
-    if ' '.join(quote.split()) not in ' '.join('\n'.join(lines[start-1:end]).split()):
-        raise Refusal('passage absent from source range')
+    haystack = ' '.join('\n'.join(lines[start-1:end]).split())
+    needle = ' '.join(quote.split())
+    if needle in haystack: return
+    # Longest matching prefix anywhere in the permitted range. Map it back
+    # to the original quote, including spaces removed during normalization.
+    lo, hi = 0, len(needle)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if needle[:mid] in haystack: lo = mid
+        else: hi = mid
+    remaining = lo
+    for word in re.finditer(r'\S+', quote):
+        if remaining <= len(word.group()):
+            offset = word.start() + remaining
+            raise Refusal(f'passage absent from source range (quote offset {offset}, zero-based, longest matching prefix)')
+        remaining -= len(word.group()) + 1
 
 
 def main():
@@ -522,6 +552,7 @@ def main():
     get.add_argument('--limit', type=int, default=4194304)
     get.add_argument('--timeout', type=float, default=20)
     get.add_argument('--plugin', action='append', default=[], help='additional VP plugin policy; shipped bans always apply')
+    get.add_argument('--retry-outage', action='store_true', help='retry a cached timeout or HTTP 5xx in a fresh destination, respecting Retry-After')
     get.add_argument('--lift-stop', metavar='REASON', help='dated, logged decision; no request; Retry-After still applies')
     verify = commands.add_parser('check', description=__doc__)
     verify.add_argument('dest', type=Path)
@@ -547,7 +578,7 @@ def main():
                 lift_stop(args.url, args.work, args.lift_stop)
                 print('Stop lifted and logged; no request sent')
             else:
-                saved = fetch(args.url, args.dest, args.work, args.limit, args.timeout, args.plugin, args.gap_id, args.reading)
+                saved = fetch(args.url, args.dest, args.work, args.limit, args.timeout, args.plugin, args.gap_id, args.reading, args.retry_outage)
                 print(json.dumps(source_row(saved, args.work)))
         elif args.action == 'check-batch':
             for result in check_batch(args.registry, args.work):

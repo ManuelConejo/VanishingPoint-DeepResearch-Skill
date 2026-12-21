@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import re
 import urllib.error, urllib.parse, urllib.request
+from sources._authors import bylines
 from sources._common import STATE, date_upper, jget, law_ok
 from sources._common import RELATED_ONLY, preprint_unless_venue, value
 
@@ -42,6 +43,7 @@ def or_item(note, B, with_abstract=False):
           'date': or_day(note.get('cdate') or note.get('tcdate')), 'date_public': or_day(note.get('odate')), 'journal': 'OpenReview',
           'venue_id': inv.split('/-/')[0] or None, 'venue': venue, 'decision': venue if decided else None,
           'decision_date': (or_day(note.get('pdate')) or or_day(note.get('mdate')) or or_day(note.get('tmdate'))) if decided else None,
+          'authors': bylines(or_val(c, 'authors')),
           'first_author': (or_val(c, 'authors') or [None])[0], 'type': 'record' if mirror else 'submission', 'url': 'https://openreview.net/forum?id=' + fid,
           'content': 'unchanged since before T' if fresh else 'modified on/after T (tmdate): abstract, venue and decision masked'}
     if with_abstract: it['abstract'] = ' '.join(str(or_val(c, 'abstract') or '(no abstract available)').split())[:6000] if fresh else '(masked: note modified on/after T)'

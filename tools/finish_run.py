@@ -24,7 +24,7 @@ Receipt: DIR/state/finish_run.json (fingerprints of REPORT.md, card.json, result
 their statuses). `validate_card.py DIR` (check 13, gateway runs) refuses a run without it or whose files changed after it: the run cannot be
 delivered clean without this command. The verifier's receipt (DIR/state/verifier.json: full texts attempted / obtained, gateway pool) is
 summarised under `verification`, informative.
-Retraction check (rule shared by all plugins: "Mechanical retraction check"): for every DOI of card.json `sources`, Crossref `/works/<DOI>`
+Retraction check (rule shared by all plugins: "Mechanical retraction check"): for every DOI (including those resolved from PMID) of card.json `sources`, Crossref `/works/<DOI>`
 (`updated-by`, and `update-to` when the DOI is itself a notice), then, when the record carries no `updated-by`, the notices pointing to it
 (`/works?filter=updates:<DOI>`, their `update-to`). Retraction Watch: the update entries Crossref serves with source `retraction-watch`, and
 the CSV `crossref/retraction-watch-data` when given (--rw-csv; columns OriginalPaperDOI, RetractionNature). State per DOI:
@@ -115,18 +115,37 @@ def check_doi(doi, offline=False, rw=None):
     return r
 
 
+def check_pmid(pmid, offline, rw):
+    """Use PubMed to resolve the identifier, then apply the same Crossref and RW checks."""
+    pmid = re.sub('^pmid:', '', str(pmid).strip(), flags=re.I)
+    unknown = dict(pmid=pmid, doi=None, state='unknown', updates=[], retraction_watch=False)
+    if not re.fullmatch('[0-9]+', pmid): return dict(unknown, error='invalid PMID')
+    try:
+        data = _get('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json&id=' + pmid, offline)
+        if data is None: return dict(unknown, error='PubMed summary not in cache (offline)')
+        record = data['result'].get(pmid) or {}
+        doi = next((_norm(a.get('value')) for a in record.get('articleids', []) if a.get('idtype') == 'doi'), '')
+    except Exception as e:
+        return dict(unknown, error=f'{type(e).__name__}: PubMed lookup failed')
+    if not DOI.match(doi): return dict(unknown, error='no valid DOI from PubMed for PMID ' + pmid)
+    return dict(check_doi(doi, offline, rw), pmid=pmid)
+
+
 def retractions(d, offline=False, rw_csv=None):
-    """Every DOI of card.json -> DIR/retractions.json; {'checked_utc', 'sources': {key: result}, 'summary': {state: n}}."""
+    """Every DOI or PMID of card.json -> DIR/retractions.json; {'checked_utc', 'sources': {key: result}, 'summary': {state: n}}."""
     d = pathlib.Path(d); card = json.loads((d / 'card.json').read_text(encoding='utf-8'))
     gw.STATE = d / 'state'
     gw.STOP['api.crossref.org'] = tuple(set(gw.STOP.get('api.crossref.org', ())) | {404})   # DOI unknown to Crossref (DataCite...): no retry, state unknown
     rw = _rw_rows(rw_csv) if rw_csv else None
     res, net_down = {}, False
     for k, s in (card.get('sources') or {}).items():
-        doi = _norm((s or {}).get('doi')) if isinstance(s, dict) else ''
-        if not doi: continue
-        if not DOI.match(doi): res[k] = {'doi': doi, 'state': 'unknown', 'updates': [], 'retraction_watch': False, 'error': 'not a DOI'}; continue
-        res[k] = check_doi(doi, offline or net_down, rw)
+        fields = s if isinstance(s, dict) else {}
+        doi = _norm(fields.get('doi'))
+        pmid = fields.get('pmid') or next((v for v in (fields.get('id'), s, k) if str(v).lower().startswith('pmid:')), None)
+        if DOI.match(doi): res[k] = check_doi(doi, offline or net_down, rw)
+        elif pmid is not None: res[k] = check_pmid(pmid, offline or net_down, rw)
+        elif doi: res[k] = dict(doi=doi, state='unknown', updates=[], retraction_watch=False, error='not a DOI')
+        else: continue
         if not offline and str(res[k].get('error', '')).startswith('URLError'): net_down = True   # no network: the rest from the cache only
     out = {'checked_utc': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'rule': 'plugins, "Mechanical retraction check"',
            'retraction_watch_csv': bool(rw_csv), 'sources': res, 'summary': {s: sum(r['state'] == s for r in res.values()) for s in RANK}}
@@ -294,8 +313,8 @@ def finish(d, T=None, plugins=(), offline=False, rw_csv=None, prisma=False, foll
         r = retractions(d, offline, rw_csv); sm = r['summary']; n = sum(sm.values())
         bad = {k: v['state'] for k, v in r['sources'].items() if v['state'] in ('retracted', 'concern', 'erratum')}
         unk = [k for k, v in r['sources'].items() if v['state'] == 'unknown']
-        if not n: step('retractions', 'skipped', 'no DOI in card.json sources')
-        else: step('retractions', 'problems' if bad or unk else 'ok', f'{n} DOI: ' + ', '.join(f'{k} {v}' for k, v in sm.items() if v)
+        if not n: step('retractions', 'skipped', 'no DOI or PMID in card.json sources')
+        else: step('retractions', 'problems' if bad or unk else 'ok', f'{n} sources: ' + ', '.join(f'{k} {v}' for k, v in sm.items() if v)
                    + (f'; flagged: {bad}' if bad else '') + (f'; unknown (stays unknown): {unk}' if unk else ''), [str(d / 'retractions.json')])
     except Exception as e: step('retractions', 'problems', f'{type(e).__name__}: {e}')
     # 4 law_checks

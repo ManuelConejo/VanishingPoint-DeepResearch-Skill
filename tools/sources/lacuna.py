@@ -11,6 +11,7 @@ They have no publication date in the sense of T: they are derived from Lacuna's 
 after it was built, so their mere wording can leak post-T knowledge (leak_risk on every item)."""
 import re
 import urllib.parse
+from sources._authors import bylines
 from sources._common import CFG, arxiv_id, arxiv_month, extra_ok, jget, title_sim, tokens, value, year_before_T
 from sources.crossref import crossref_deposit
 
@@ -71,6 +72,7 @@ def lc_item(r, B):
     ids = [doi, aid, 'lacuna:' + str(aid)] + (['arxiv:' + ax, ax] if ax else [])
     if not aid or not title or not extra_ok(B, ids, dates or [None], [title]): return None
     it = {'id': f'arxiv:{ax}' if ax else f'doi:{doi}' if doi else f'lacuna:{aid}', 'lacuna': aid, 'title': title,
+          'authors': bylines(r.get('authors')),
           'year': r.get('year'), 'journal': r.get('venue') or r.get('conference'), 'type': 'paper', 'tier': 'index', 'url': lc_url(r)}
     if ax: it['arxiv'] = ax
     if doi: it['doi'] = doi

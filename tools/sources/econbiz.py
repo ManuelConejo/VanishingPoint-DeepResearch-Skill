@@ -2,6 +2,7 @@
 """EconBiz (ZBW, Solr API, keyless): search-econbiz, read econbiz:<id>."""
 import re
 import urllib.error, urllib.parse, urllib.request
+from sources._authors import bylines
 from sources._common import extra_ok, jget, year_before_T
 from sources.crossref import doi_recheck
 from sources._common import EXTRA_NO_CHAIN, RELATED_ONLY, value
@@ -34,6 +35,7 @@ def econbiz_item(h, B, with_abstract=False):
     if not h.get('id') or not extra_ok(B, [doi, h['id'], 'econbiz:' + h['id']], [year_before_T(d, B) if d and len(d) == 4 else d, h.get('econbiz_created')], [title]): return None
     it = {'id': f'doi:{doi}' if doi else 'econbiz:' + h['id'], 'econbiz': h['id'], 'doi': doi, 'title': title, 'year': d[:4], 'date': d,
           'date_indexed': (h.get('econbiz_created') or '')[:10], 'journal': '; '.join((h.get('isPartOf') or h.get('series') or h.get('publisher') or [])[:1]) or None,
+          'authors': bylines(h.get('creator') or h.get('person')),
           'first_author': ((h.get('creator') or h.get('person') or [None])[0]), 'type': ', '.join(h.get('type_genre') or [h.get('type') or '']) or None,
           'url': 'https://www.econbiz.de/Record/' + h['id']}
     if with_abstract: it['abstract'] = ' '.join(' '.join(h.get('abstract') or []).split())[:6000] or 'subjects: ' + '; '.join(h.get('subject') or [])[:2000]

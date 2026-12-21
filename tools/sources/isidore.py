@@ -3,6 +3,7 @@
 metadata...), documented keyless API: search-isidore, read isidore:<Isidore URI>."""
 import re
 import urllib.parse
+from sources._authors import bylines
 from sources._common import extra_ok, jget, value, year_before_T
 from sources._common import EXTRA_NO_CHAIN, RELATED_ONLY
 from sources.crossref import doi_recheck
@@ -47,6 +48,7 @@ def isidore_item(reply, B, with_abstract=False):
     types = [_text(t) for t in _list((r.get('types') or {}).get('type'))]
     src = r.get('source') or {}
     it = {'id': 'isidore:' + uri, 'isidore': uri, 'doi': doi, 'title': title, 'year': origin[:4], 'date': origin,
+          'authors': bylines([_text(c.get('@origin')) for c in _list((r.get('enrichedCreators') or {}).get('creator')) if isinstance(c, dict)]),
           'first_author': _text(((_list((r.get('enrichedCreators') or {}).get('creator')) or [{}])[0] or {}).get('@origin')),
           'journal': 'Isidore' + (f" ({_text(src.get('shortName')) or _pick(src.get('name'))})" if src else ''), 'url': url,
           'type': 'thesis' if any('thesis' in (t or '').lower() or 'these' in (t or '').lower() for t in types) else 'article',

@@ -7,6 +7,7 @@ import os
 import re
 import urllib.error, urllib.parse
 import code_sources as sc
+from sources._authors import crossref_authors
 from sources._common import CFG, _before, date_upper, extra_ok, jget
 from sources._series import DataSkip, data_engine
 from sources.crossref import crossref_deposit
@@ -57,6 +58,7 @@ def oa_item(r, B):
         if x: kept.append(x)
     return {'id': 'doi:' + doi, 'doi': doi, 'title': r.get('title'), 'year': str(r.get('year') or (r.get('published_date') or '')[:4]),
             'date': r.get('published_date'), 'journal': r.get('journal_name'), 'type': r.get('genre'),
+            'authors': crossref_authors(r.get('z_authors')),
             'open_before_T': bool(kept), 'oa_locations_before_T': kept, 'later_or_undated_copies': len(seen) - len(kept),
             'fulltext': FULLTEXT.replace('<DOI>', doi).replace('<T>', B.T.isoformat()),
             'note': 'open locations listed only when Unpaywall dates them (oa_date) before T; licence and version are as recorded now'}

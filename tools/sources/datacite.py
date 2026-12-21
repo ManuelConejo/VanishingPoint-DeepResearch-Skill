@@ -2,10 +2,10 @@
 """DataCite REST API (keyless, metadata CC0): search-datacite "<words> [type:dataset|software|...]" -> DOIs of datasets, software and
 other DataCite works (absent from Crossref and OpenAlex), dated before T. Identity: `doi:<DOI>` (SKILL.md: one document, one identifier);
 `read doi:<DataCite DOI>` reaches datacite_read through the default DOI source when Crossref does not know the DOI."""
-import html
 import re
 import urllib.error, urllib.parse
-from sources._common import _before, extra_ok, jget
+from sources._authors import byline
+from sources._common import abstract_text, _before, extra_ok, jget
 
 API = 'https://api.datacite.org/dois'
 TYPES = ('audiovisual', 'book', 'book-chapter', 'collection', 'computational-notebook', 'conference-paper', 'data-paper', 'dataset',
@@ -30,13 +30,17 @@ def dc_item(x, B, with_abstract=False):
     fresh = bool(_before(a.get('updated'), B))
     t = a.get('types') or {}
     it = {'id': 'doi:' + doi, 'doi': doi, 'title': title, 'year': str(a.get('publicationYear') or ''), 'date': issued(a),
+          'authors': [byline(c['name'], affiliation=c.get('affiliation'),
+                             orcid=next((i.get('nameIdentifier') for i in c.get('nameIdentifiers') or []
+                                         if i.get('nameIdentifierScheme') == 'ORCID'), None))
+                      for c in a.get('creators') or [] if c and c.get('name')],
           'date_registered': str(a.get('registered'))[:10], 'journal': a.get('publisher') if isinstance(a.get('publisher'), str) else (a.get('publisher') or {}).get('name'),
           'type': (t.get('resourceTypeGeneral') or '').lower() or None, 'first_author': ((a.get('creators') or [{}])[0] or {}).get('name'),
           'version': a.get('version') if fresh else None, 'url': 'https://doi.org/' + doi, 'source': 'DataCite',
           'metadata': 'unchanged since before T' if fresh else 'updated on/after T: description and version masked, title as now'}
     if with_abstract:
         d = next((y.get('description') for y in a.get('descriptions') or [] if y.get('description')), None)
-        it['abstract'] = ' '.join(html.unescape(re.sub('<[^>]+>', ' ', d or '(no description available)')).split())[:6000] if fresh \
+        it['abstract'] = abstract_text(d or '(no description available)') if fresh \
             else '(masked: metadata updated on/after T)'
     return it
 

@@ -3,13 +3,14 @@
 references, related) of doi:, pmid: and arXiv ids. Europe PMC, OpenCitations, Crossref and OpenAlex, each record dated < T."""
 import re
 import urllib.error, urllib.parse, urllib.request
-from sources._common import _mailto, arxiv_id, jget, year_before_T
+from sources._common import abstract_text, _mailto, arxiv_id, jget, year_before_T
+from sources._authors import ET_AL, byline
 from sources.arxiv import _arxiv_ok, read_arxiv
 from sources.crossref import cr_item, crossref_batch, crossref_deposit
 from sources.datacite import datacite_read
-from sources.europepmc import EPMC, epmc_date, epmc_item, epmc_resolve
+from sources.europepmc import EPMC, epmc_authors, epmc_page, epmc_date, epmc_item, epmc_resolve
 from sources.openalex import _references_openalex, oa_item, oa_work, search_openalex
-from sources.opencitations import complement, oc_citing, oc_references
+from sources.opencitations import complement, oc_page, oc_citing, oc_references
 
 
 def read_doi(ident, B):
@@ -23,20 +24,20 @@ def read_doi(ident, B):
     if res and res[0].get('abstractText'):
         it = epmc_item(res[0], B)
         if not it: return {'refusal': 'after T or forbidden'}
-        return dict(it, abstract=re.sub('<[^>]+>', ' ', res[0]['abstractText'])[:6000])
+        return dict(it, abstract=abstract_text(res[0]['abstractText']))
     try: w = oa_work('doi:' + doi)
     except Exception:
         try: m = jget('https://api.crossref.org/works/' + urllib.parse.quote(doi) + _mailto('?'))['message']
         except Exception: return _datacite_or(doi, B, {'refusal': 'not found'})
         it = cr_item(m, B)
         if not it: return {'refusal': 'after T, forbidden or not found'}
-        return dict(it, abstract=re.sub('<[^>]+>', ' ', m.get('abstract') or '(no abstract available)')[:6000])
+        return dict(it, abstract=abstract_text(m.get('abstract') or '(no abstract available)'))
     it = oa_item(w, B)
     if not it: return {'refusal': 'after T, forbidden or deposit not attested'}
     if not crossref_deposit([it], B): return _datacite_or(doi, B, {'refusal': 'after T, forbidden or deposit not attested'})
     inv = w.get('abstract_inverted_index') or {}
     pos = sorted((p, word) for word, ps in inv.items() for p in ps)
-    return dict(it, abstract=' '.join(m for _, m in pos)[:6000] or '(no abstract available)')
+    return dict(it, abstract=abstract_text(' '.join(m for _, m in pos)))
 
 
 def _as_arxiv(ident):
@@ -60,6 +61,38 @@ def doi_of(ident, B):
         res = jget(EPMC + 'search?format=json&resultType=lite&pageSize=1&query=' + urllib.parse.quote(f'EXT_ID:{r[1]} AND SRC:{r[0]}')).get('resultList', {}).get('result', [])
         return (res[0].get('doi') if res else None)
     return None
+
+
+def citing_page(ident, n, B, offset=0, via=None, table=False):
+    """Keep a single provider's row coordinates throughout a paged request."""
+    doi = ident[4:] if ident.lower().startswith('doi:') else ident if ident.startswith('10.') else None
+    if not doi or via != 'opencitations':
+        r = epmc_resolve(ident, B, strict=True)
+        if r and not r[2]: return [], 'document after T or forbidden', {}
+        if r:
+            doi = doi or r[2].get('doi')
+            if via != 'opencitations':
+                items, total, scanned = epmc_page(r, offset, n, B)
+                if total != 0 or via: via = 'europepmc'
+        elif via == 'europepmc': return [], 'document not found in Europe PMC', {}
+    if via != 'europepmc':
+        if not doi: return [], 'no DOI for OpenCitations', {}
+        if not any(x['id'].lower() == 'doi:' + doi.lower() for x in crossref_batch([doi], B, strict=True)):
+            return [], 'document after T, forbidden or deposit not attested', {}
+        items, total, scanned = oc_page(doi, offset, n, B)
+        via = 'opencitations'
+    end = offset + scanned
+    done = total is not None and end >= total
+    info = dict(via=via, offset=offset, scanned=scanned, next_offset=None if done else end)
+    if not done:
+        if not scanned: info['page_status'] = 'missing_page'
+        elif scanned < n and via == 'europepmc': info['page_status'] = 'incomplete'
+        elif total is None: info['page_status'] = 'unknown_total'
+    if table:
+        info['columns'] = ['id', 'year', 'authors', 'read_status', 'title']
+        items = [{k: x.get(k) for k in info['columns']} for x in items]
+        for x in items: x['read_status'] = 'metadata only'
+    return items, total, info
 
 
 def citing_doi(ident, n, B):
@@ -111,7 +144,7 @@ def references_doi(ident, n, B):
             if x.get('source') == 'MED' and x.get('id'): continue
             # without PMID: year strictly before the year of T (strict), forbidden titles filtered
             if not B.ok(x.get('doi'), year_before_T(x.get('pubYear'), B), title=x.get('title')): continue
-            out.append({'id': f"doi:{x['doi']}" if x.get('doi') else 'no-id', 'title': x.get('title'), 'year': x.get('pubYear'), 'journal': x.get('journalAbbreviation'), 'first_author': (x.get('authorString') or '').split(',')[0]})
+            out.append({'id': f"doi:{x['doi']}" if x.get('doi') else 'no-id', 'title': x.get('title'), 'year': x.get('pubYear'), 'journal': x.get('journalAbbreviation'), 'authors': epmc_authors(x), 'authors_truncated': bool(ET_AL.search(x.get('authorString') or '')), 'first_author': (x.get('authorString') or '').split(',')[0]})
         if out: return _oc_total(complement(out, n, oc_references, _given_doi(ident), B), out, len(refs))
     doi = doi_of(ident, B)
     if doi:
@@ -125,7 +158,7 @@ def references_doi(ident, n, B):
                 if x.get('DOI'): continue
                 t = x.get('article-title') or x.get('unstructured') or x.get('volume-title')
                 if t and B.ok(None, year_before_T(x.get('year'), B), title=t):
-                    out.append({'id': 'no-id', 'title': t[:300], 'year': x.get('year'), 'first_author': x.get('author')})
+                    out.append({'id': 'no-id', 'title': t[:300], 'year': x.get('year'), 'authors': [byline(x['author'])] if x.get('author') else [], 'authors_truncated': bool(x.get('author')), 'first_author': x.get('author')})
             if out: return _oc_total(complement(out, n, oc_references, doi, B), out, len(refs))
     w = oa_work(ident)
     if not oa_item(w, B): return [], 0

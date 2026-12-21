@@ -21,7 +21,7 @@ Recommended call order: 1 -> 4 and 9 -> 10 to search, 5 -> 8 to chain and link t
    - Query: `search=<text>`, `per_page=<n <= 50>`, `select=<fields>`, `filter=to_publication_date:<day before T>` (extra filters possible, e.g. `openalex_id:a|b`). Abstract rebuilt from `abstract_inverted_index`.
    - Date bound: yes (`to_publication_date`), then **mandatory Crossref re-check** (deposit `created` AND publication `issued` < T); works without a Crossref DOI are refused.
    - Key: OPTIONAL (`OPENALEX_KEY`: env or `~/.config/vp/openalex_key.key`, KEYS.md; never displayed). Without key: shared budget 0.10 USD/day (about 100 searches), 429 possible from the 1st call; with a free key: 1 USD/day.
-   - Rate: gateway 0.2 s between calls; on 429 no retry, Crossref fallback reported in the receipt. Measured gain in biomedicine: none; outside medicine: not measured.
+   - The gateway waits 0.2 s between calls. On HTTP 429 it retries once after 2–10 s, unless the run uses a shared root or the requested delay exceeds 10 s. If throttling persists or the retry is unavailable, the receipt reports `rate_limited` and identifies any Crossref fallback. No gain was measured in biomedicine. Other fields were not measured.
 
 2. **Crossref** (resolve a DOI, deposit and publication dates, retractions) - `access: api`
    - Endpoint: `https://api.crossref.org/works`; `/works/<DOI>`.

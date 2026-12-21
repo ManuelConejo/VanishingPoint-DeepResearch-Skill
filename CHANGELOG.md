@@ -63,3 +63,23 @@ Entries before v0.6.28 are in the git history of this file (complete up to v0.6.
 
 - Gap Chase delivery now reproduces the captured root base plan verbatim in the body (fingerprint checked by `judgments.py render`), then lists proven reinforcements as short localized modifications (plan section, trigger, added control, decision on failure, at most 300 characters per field); evidence moves to an annex. In 0.8.0 the report could summarize the base plan, and plans written from it lost precise controls.
 - Field evidence (laboratory, one model per run, other-family checks): on three problems, Gap Chase found mechanisms absent from a strong model's own pre-research plan (21 confirmed by an independent model, none refuted). On broad failure grids, giving the delivery to a planner did not improve plans; on cases targeting the researched gaps, it did (1.31× and 1.55×; short localized list with intact base plan 1.66×). Read Gap Chase as targeted reinforcement of a plan, not a general improvement. Six targeted cases and three plans per condition; not yet tested on a real project.
+
+## v0.8.2 - 2026-12-21 - Access to research sources
+
+- Bound abstract cleanup time and arXiv source sizes. Validate ustar checksums and accept only regular files and empty directories (POSIX and old GNU ustar), rejecting PAX and GNU extensions, links and devices before reading their payloads. Pin each full-text request and redirect to verified public IP addresses and ignore environment proxies.
+- Preserve comparisons such as `p < 0.05` when cleaning HTML and XML abstracts and mark shortened DOI abstracts.
+- Remove flattened list markers such as `C_LIO_LI` from bioRxiv and medRxiv abstracts.
+- Bound preprint searches to 30 seconds across providers and report timeouts, outages and access barriers.
+- Report the returned search count separately from the index total and reject unusable Europe PMC responses.
+- Retry PubMed and OpenAlex HTTP 429 once after a bounded wait when allowed and report persistent limits even on fallback.
+- Announce `CAP reached` on the last budgeted call and list refused requests per run and pool.
+- Suggest an unquoted query on zero Europe PMC hits without running it automatically.
+- Return normalized article bylines and compare shared authors with `independence <id> <id>`.
+- Filter article searches with `--before YYYY` and rank by date or, where available, current citations.
+- Page citing works with `--offset`, select Europe PMC or OpenCitations with `--via`, and show authors and reading status with `--table`.
+- Report the first divergent character offset when `source.py check` refuses a passage.
+- Show every verified fragment of each displayed FOUND claim in PRIOR-ART.md, including trailing qualifications.
+- Fall back from Europe PMC XML to keyless PMC Open Data. Only the fallback checks the PMC retraction flag and limits XML downloads to CC BY or CC0 (135 of 195 articles in the comparison met the license filter). A bucket 403 can mean a missing object or denied access. Try the next version through .3 and record both routes on fallback.
+- Search all Europe PMC preprints with `search-biorxiv`, keeping dates and withdrawal signals. Outside openRxiv, use Europe PMC dates even when Crossref has no record. If openRxiv version checks fail during an outage, report a provider error even for mixed results.
+- Resolve PMID-only sources through PubMed for Crossref retraction checks and report unresolved checks as unknown.
+- Distinguish outages from access barriers and missing pages. HTTP 402 and 451 now also lock the host in the mechanism survey. Use `source.py fetch --retry-outage` with a fresh destination after a timeout or HTTP 5xx.

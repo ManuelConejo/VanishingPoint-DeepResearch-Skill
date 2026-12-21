@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared helpers of the CS sources (hf, standards, proceedings; plugins/cs-ai.md). Never a source itself."""
-import html
 import json
 import re
-from sources._common import CFG, STATE, tokens
+from sources._common import plain, CFG, STATE, tokens
 
 
 # ---------------------------------------------------------------- CS engines (plugins/cs-ai.md): hf-models, hf-datasets, standards, proceedings; command related
@@ -35,4 +34,4 @@ def cs_match(q, recs, text):
     return out
 
 
-def cs_text(s, k=6000): return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', s or '')).split())[:k]
+def cs_text(s, k=6000): return plain(s)[:k]

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import urllib.error, urllib.parse, urllib.request
+from sources._authors import ET_AL, bylines
 from sources._common import ProviderError, STATE, arxiv_month, extra_ok, fetch, year_before_T
 from sources.crossref import doi_recheck
 from sources._common import EXTRA_NO_CHAIN, RELATED_ONLY, value
@@ -44,8 +45,10 @@ def dblp_items(rows, B, limit=100):
         ax = re.match(r'(?i)10\.48550/arxiv\.(.+)', doi or '')
         dates = [arxiv_month(ax.group(1))] if ax else [year_before_T(y, B) for y in sorted(x['years'])]
         if not extra_ok(B, [doi, key_, 'dblp:' + key_], dates or [None], [x['title']]): continue
+        label = (x['label'] or '').split(':', 1)[0]
         out.append({'id': f'arxiv:{ax.group(1)}' if ax else f'doi:{doi}' if doi else f'dblp:{key_}', 'dblp': key_, 'doi': None if ax else doi,
                     'title': x['title'], 'year': max(x['years']) if x['years'] else None, 'journal': x['venue'], 'type': 'publication',
+                    'authors': bylines(ET_AL.sub('', label).split(',')), 'authors_truncated': bool(ET_AL.search(label)),
                     'first_author': (x['label'] or '').split(':', 1)[0].split(',')[0].removesuffix(' et al.') or None})
     return doi_recheck(out[:limit], B)                                  # Crossref recheck bounded to the head of the list (calls)
 

@@ -4,7 +4,7 @@ each dated before T. Also the complement of the DOI chaining (doi.py citing / re
 appended after the existing ones (config linked_sources.opencitations_complement)."""
 import re
 import urllib.parse
-from sources._common import CFG, date_upper, jget
+from sources._common import CFG, ProviderError, date_upper, jget
 from sources.crossref import crossref_batch
 
 API = 'https://api.opencitations.net/index/v2/'
@@ -21,7 +21,27 @@ def _doi_in(field):
 def oc_links(doi, op):
     """Raw OpenCitations rows (citations | references) of a DOI (one request; the cap applies to the rows kept, after the dates)."""
     r = jget(API + op + '/doi:' + urllib.parse.quote(doi, safe='/'))
-    return r if isinstance(r, list) else []
+    if not isinstance(r, list): raise ProviderError('OpenCitations: missing link list')
+    return r
+
+
+def oc_page(doi, offset, n, B):
+    """Page raw citation rows before applying the recheck cap. Restore index order after Crossref."""
+    rows = oc_links(doi, 'citations')
+    page = rows[offset:offset + min(n, MAX)]
+    seen = set()
+    dois = []
+    for i, row in enumerate(rows[:offset + len(page)]):
+        d = _doi_in(row.get('citing'))
+        date = date_upper(row.get('creation'))
+        if not d or not date or date >= B.T or d.lower() in seen: continue
+        seen.add(d.lower())
+        if i >= offset: dois.append(d)
+    previous = B.excluded
+    checked = {x['id'][4:].lower(): x for x in crossref_batch(dois, B, strict=True)}
+    out = [dict(checked[d.lower()], via='opencitations') for d in dois if d.lower() in checked]
+    B.excluded = previous + len(page) - len(out)
+    return out, len(rows), len(page)
 
 
 def oc_citing(doi, B):

@@ -2,6 +2,7 @@
 """HAL (CCSD search API): search-hal (law domain), search-hal-info (computer science and statistics), read hal:<id>."""
 import re
 import urllib.error, urllib.parse, urllib.request
+from sources._authors import bylines
 from sources._common import jget, law_ok
 from sources._common import LAW_NO_CHAIN, RELATED_ONLY, preprint_unless_venue, value
 
@@ -16,6 +17,7 @@ def hal_item(d, B, with_abstract=False):
     if not law_ok(B, [d.get('doiId_s'), d.get('halId_s'), 'hal:' + str(d.get('halId_s'))], [d.get('producedDate_s'), d.get('submittedDate_s')], d.get('title_s') or []): return None
     it = {'id': 'hal:' + d['halId_s'], 'hal': d['halId_s'], 'doi': d.get('doiId_s'), 'title': title, 'year': (d.get('producedDate_s') or '')[:4],
           'date': d.get('producedDate_s'), 'date_deposited': (d.get('submittedDate_s') or '')[:10], 'journal': 'HAL (law)',
+          'authors': bylines(d.get('authFullName_s')),
           'first_author': (d.get('authFullName_s') or [None])[0], 'type': d.get('docType_s'), 'url': d.get('uri_s'), 'tier': 'secondary', 'order': None}
     if with_abstract: it['abstract'] = ' '.join(' '.join(d.get('abstract_s') or ['(no abstract available)']).split())[:6000]
     return it

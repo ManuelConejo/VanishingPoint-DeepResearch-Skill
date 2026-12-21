@@ -12,7 +12,7 @@ Command line:
   Call pools: the searches count in `counter-<run>.txt` (cap: --cap, else the `cap` of <state>/budget.json written by tools/cost.py --state
   under a user budget, never above the next ones, else the plugins' `cap:`, else config call_cap.default); tools/verifier.py
   opens the pool `verifier` (`counter-<run>.verifier.txt`, cap: config verifier.call_cap), so verification never competes with the searches.
-  commands: sources | search-<engine> "<query>" | read <id> | citing <id> | references <id> | related <id> (OpenAlex related works, same barrier)
+  commands: sources | search-<engine> "<query>" | read <id> | independence <id> <id> | citing <id> | references <id> | related <id> (OpenAlex related works, same barrier)
   general engines: pubmed, europepmc, crossref, openalex, arxiv   (id: pmid:NNN | doi:10.x | arxiv:2501.01234)
   law engines (plugins/law.md): eurlex, administrative-justice [--court CE|TA75|CAA69] [--from YYYY-MM-DD] [--to YYYY-MM-DD], hal, theses-fr,
   hudoc, hudoc-feed (search only), europarl, isidore (id: hudoc:<itemid> | europarl:<document id> | isidore:<Isidore URI> | ecli:ECLI:CE:ECHR:...)
@@ -60,7 +60,8 @@ Command line:
     versioned file tools/licence_compat.json; not legal advice (said first in every answer); unknown pair or licence -> unknown.
   extra keyless engines: clinicaltrials (biology), dblp (cs-ai), econbiz (finance)   (id: nct:NCT01234567 | dblp:conf/acl/Xiong0LZ24 | econbiz:10011386660);
     code engine osv: vulns <pypi|npm|cargo|go|maven|rubygems|nuget|packagist>:<package>@<version> ; read osv:<id>
-  preprint engines (plugins/biology.md): biorxiv, medrxiv (Europe PMC words, versions dated on api.biorxiv.org; id doi:<preprint DOI>; read biorxiv:<DOI> | medrxiv:<DOI>)
+  preprint engines (plugins/biology.md): biorxiv (all Europe PMC preprints, DOI or PPR id), medrxiv (medRxiv only)
+  openRxiv versions dated on api.biorxiv.org; read biorxiv:<DOI> | medrxiv:<DOI>
   CS engines (plugins/cs-ai.md): hf-models, hf-datasets (read hfmodel:<owner/name> | hfdataset:<owner/name>: card at the last commit before T),
     standards (rfc:<n> | pep:<n> | w3c:<shortname>), proceedings (acl:<Anthology id> | pmlr:v<vol>/<key> | cvf:content/<CONF>/html/<name>_paper)
   PISTE engines (plugins/law.md, credentials PISTE_CLIENT_ID + PISTE_CLIENT_SECRET, else skipped with 0 request): judilibre [--court cc|ca|tj|tcom]
@@ -97,6 +98,7 @@ import xml.etree.ElementTree as ET
 P = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(P)); import code_sources as sc   # python3 -I does not add the script directory
 import sources as _reg                                  # tools/sources/: one file per source (CONTRIBUTING.md); the registry derives every table below
+from sources._authors import overlap
 from sources._common import *                           # noqa: F401,F403  shared helpers (fetch, jget, Barrier, date_upper, key, live_key...) as gateway.<name>
 from sources._common import _before, _mailto, _ua       # noqa: F401  (underscore names are not exported by *)
 
@@ -106,7 +108,7 @@ globals().update({k: v for k, v in _reg.public().items() if k not in globals()})
 ENGINES = _reg.ENGINES                 # engine -> search(q, n, B, **opts)
 CODE_ENGINES = _reg.CODE_ENGINES       # code command -> engine ; never served without plugin
 SERVED_BY = _reg.SERVED_BY             # declared source name -> the wired code engine that serves it (tools/check_keys.py)
-FILTER_OPT = _reg.FILTER_OPT           # options passed by Gateway.call to each engine
+FILTER_OPT = dict(_reg.FILTER_OPT, citing=('offset', 'table', 'via'))           # options passed by Gateway.call to each engine
 
 
 class _Module(types.ModuleType):
@@ -122,6 +124,11 @@ sys.modules[__name__].__class__ = _Module
 
 
 # ---------------------------------------------------------------- routing of identifiers (prefix -> its source; else a source's match(); else DOI)
+
+def _filters(cmd, opt):
+    # Explicit offset zero selects the first page, distinct from legacy chaining.
+    return {k: opt[k] for k in FILTER_OPT.get(cmd, ()) if opt.get(k) or (k == 'offset' and opt.get(k) == 0)}
+
 
 def read(ident, B):
     s = _reg.owner(ident)
@@ -257,7 +264,7 @@ class Gateway:
                 'engines': self.engines, 'not_wired': self.not_wired, 'served_by': self.served_by, 'code_engines': self.code_engines,
                 'keys_present': sorted({k for p in self.plugins for k in p['keys'] if live_key(k)} | self._github_state()),
                 'key_invalid': sorted(sc.invalid_keys(self.state)),
-                'commands': ['search-' + m for m in self.engines] + ['read', 'citing', 'references', 'related'] + [c for c, m in CODE_ENGINES.items() if m in self.code_engines],
+                'commands': ['search-' + m for m in self.engines] + ['read', 'independence', 'citing', 'references', 'related'] + [c for c, m in CODE_ENGINES.items() if m in self.code_engines],
                 'plugins': [{'name': p['name'], 'file': p['file'], 'sources_block': p['declared']} for p in self.plugins],
                 **({'user_sources': _reg.USER_SOURCES} if _reg.USER_SOURCES else {})}
 
@@ -279,7 +286,7 @@ class Gateway:
         from the HTTP cache (sources/_common.py), so it is not counted; at most `cap` repeats per run and pool (counter-...repeat.txt). Measured
         2026-10-29 on the journals of the duels of 2026-10-28/29: 22 % of the reads of the search pool were repeats of a read already made.
         -> the call number to report (the current count, unchanged), or None (not a repeat: the caller counts it)."""
-        key = [cmd, arg, n, {k: opt[k] for k in FILTER_OPT.get(cmd, ()) if opt.get(k)}]
+        key = [cmd, arg, n, _filters(cmd, opt)]
         j = self.state / 'journal.jsonl'
         if not j.exists(): return None
         seen = False
@@ -298,6 +305,30 @@ class Gateway:
         c = self.state / (f'counter-{self.run}.txt' if not self.pool else f'counter-{self.run}.{self.pool}.txt')
         return int(c.read_text() or 0) if c.exists() else 0
 
+    def _cap_report(self, skipped=None):
+        """Keep rejected requests separate from the journal of executed calls."""
+        pool = f'.{self.pool}' if self.pool else ''
+        path = self.state / f'not-done-{self.run}{pool}.jsonl'
+        budget = f' of the {self.pool} budget, {self.pool}.call_cap of tools/config.json' if self.pool else ''
+        message = f'CAP reached ({self.cap} calls{budget}): stop searching and return your list.'
+        pending = []
+        try:
+            with path.open('a+b') as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                f.seek(0)
+                separator = b''
+                for line in f:
+                    separator = b'' if line.endswith(b'\n') else b'\n'
+                    try: entry = json.loads(line)
+                    except (ValueError, RecursionError): continue
+                    if isinstance(entry, dict) and 'query' in entry: pending.append(entry)
+                if skipped:
+                    f.write(separator + json.dumps(skipped).encode() + b'\n')
+        except OSError:
+            message += ' Could not read or save the full list of skipped calls.'
+        if skipped: pending.append(skipped)
+        return dict(cap_message=message, not_done=pending)
+
     def call(self, cmd, arg, n=20, **opt):
         """One counted and journaled command. opt: language, repo (search-code); court, date_from, date_to (search-administrative-justice)."""
         cmd = input_names.command_name(cmd)
@@ -312,33 +343,80 @@ class Gateway:
             return {'refusal': f"engine '{via}' not declared by the plugins (sources block); available code engines: " + (', '.join(self.code_engines) or 'none')}
         if cmd.startswith('search-') and cmd[7:] not in self.engines and cmd not in CODE_ENGINES:
             return {'refusal': f"engine '{cmd[7:]}' not declared by the plugins (sources block) or not wired; available engines: {', '.join(self.engines)}"}
-        if not (cmd.startswith('search-') or cmd in ('read', 'citing', 'references', 'related') or cmd in CODE_ENGINES):
+        if not (cmd.startswith('search-') or cmd in ('read', 'independence', 'citing', 'references', 'related') or cmd in CODE_ENGINES):
             return {'refusal': f"unknown command '{cmd}'"}
+        for key in ('sort', 'before', 'offset', 'table', 'via'):
+            if opt.get(key) is not None and opt[key] is not False and key not in FILTER_OPT.get(cmd, ()):
+                return {'refusal': f'--{key} unavailable for {cmd}'}
+        if opt.get('sort') not in (None, 'date', 'cited'): return {'refusal': 'expected date or cited'}
+        if opt.get('sort') == 'cited':
+            if self.B.T < dt.date.today(): return {'refusal': 'citation ranking is current only'}
+            if cmd == 'search-pubmed': return {'refusal': 'PubMed does not rank by citations'}
+        if opt.get('before') is not None and not re.fullmatch(r'[1-9]\d{3}', str(opt['before'])):
+            return {'refusal': '--before requires a four-digit year'}
+        if opt.get('offset') is not None and opt['offset'] < 0: return {'refusal': 'negative offset'}
+        if opt.get('via') not in (None, 'europepmc', 'opencitations'): return {'refusal': 'unknown citation index'}
+        if cmd == 'independence':
+            ids = arg.split()
+            if len(ids) != 2 or any((_reg.id_spec(i) or {}).get('code_engine') for i in ids):
+                return {'refusal': 'expected two article identifiers'}
         rep = self._repeat(cmd, arg, n, opt)
         k = rep or self._count()
         if k is None:
-            if self.pool: return {'refusal': f"CAP reached ({self.cap} calls of the {self.pool} budget, {self.pool}.call_cap of tools/config.json)", 'pool': self.pool}
-            return {'refusal': f"CAP reached ({self.cap} calls): stop searching and return your list."}
+            report = self._cap_report(dict(call=cmd, query=arg, n=n, filters=_filters(cmd, opt)))
+            return dict(report, refusal=report['cap_message'], cap=self.cap, **({'pool': self.pool} if self.pool else {}))
         B = self.B; B.excluded = 0; err = None; extra = {}
-        ja_opt = {k: opt[k] for k in FILTER_OPT.get(cmd, ()) if opt.get(k)}   # engine filters (FILTER_OPT, PISTE block)
+        if k >= self.cap: extra.update(self._cap_report())
+        ja_opt = _filters(cmd, opt)   # engine filters (FILTER_OPT, PISTE block)
         if ja_opt: extra['filters'] = ja_opt
         engine = CODE_ENGINES.get(cmd) or (cmd[7:] if cmd.startswith('search-') else None)
+        # A fallback or optional enrichment may catch a provider error.
+        limits = []
+        token = rate_limits.set(limits)
         try:
             if cmd in CODE_ENGINES: res, total = self._code(cmd, arg, n, opt, B, extra), None
             elif via: res, total = _reg.owner(arg)['read'](arg.strip(), B, client=self.client), None
+            elif cmd == 'independence':
+                records = [read(i, B) for i in ids]
+                truncated = any(x.get('authors_truncated') for x in records)
+                res, total = overlap(*(x.get('authors') for x in records), truncated=truncated), None
+                if any('refusal' in x for x in records): res.update(refusal='article unavailable or forbidden')
+            elif cmd == 'citing' and ja_opt:
+                if _reg.owner(arg).get('citing', citing_doi) is not citing_doi:
+                    res, total = [], 'pagination unavailable for this identifier'
+                else:
+                    res, total, page = citing_page(arg, n, B, **ja_opt)
+                    extra.update(page)
+                if isinstance(total, str):
+                    res, total = {'refusal': total}, None
+                    extra['page_status'] = 'unavailable'
             elif cmd == 'read': res, total = read(arg, B), None
             else:
                 fn = ENGINES[cmd[7:]] if cmd.startswith('search-') else {'citing': citing, 'references': references, 'related': related}[cmd]
                 res, total = fn(arg, n, B, **ja_opt) if ja_opt else fn(arg, n, B)
+        except PartialSearchTimeout as e:
+            res, total = e.results, e.total
+            extra.update(status='partial_timeout', warning=str(e))
         except Exception as e:
             res, total, err = {'error': f'{type(e).__name__}: {str(e)[:200]}'}, None, str(e)
+            if cmd == 'citing' and ja_opt: extra['page_status'] = 'unavailable'
+            if cmd == 'independence': res.update(common_authors=None, reason='read failed')
+        finally:
+            rate_limits.reset(token)
+        if limits:
+            extra.update(status='rate_limited', rate_limits=limits)
         inv = sorted(sc.invalid_keys(self.state))                            # names of the keys rejected by their provider in this run
         out = {'call': k, 'cap': self.cap, **({'pool': self.pool} if self.pool else {}), 'bound': f'documents before {B.T}', 'index_total': total,
                'excluded_post_T_or_forbidden': B.excluded, 'results': res, 'engine': engine, 'query': arg, 'n': n, **extra, **({'key_invalid': inv} if inv else {})}
+        if cmd.startswith('search-'):
+            out['count'] = len(res) if isinstance(res, list) else None
+            if cmd == 'search-europepmc' and total == 0 and re.search(r'["“«].+?["”»]', arg):
+                out['warning'] = 'Europe PMC returned 0 hits. Try the same query without quotes.'
+                out['suggested_query'] = arg.translate(str.maketrans('', '', '"“”«»'))
         with open(self.state / 'journal.jsonl', 'a') as f:
             f.write(json.dumps({'utc': dt.datetime.now(dt.timezone.utc).isoformat(), 'run': self.run, **({'pool': self.pool} if self.pool else {}), 'T': B.T.isoformat(), 'call': cmd, 'engine': engine,
                                 'query': arg, **({'filters': ja_opt} if ja_opt else {}), **({'repeat': True} if rep else {}), 'n': n, 'count': len(res) if isinstance(res, list) else None, 'excluded': B.excluded, 'error': err, **({'key_invalid': inv} if inv else {}),
-                                'ids': [r.get('id') for r in res] if isinstance(res, list) else [res.get('id')] if isinstance(res, dict) else []},
+                                **({} if cmd == 'independence' else {'ids': [r.get('id') for r in res] if isinstance(res, list) else [res.get('id')] if isinstance(res, dict) else []})},
                                ensure_ascii=False) + '\n')
         return out
 
@@ -364,7 +442,8 @@ class Gateway:
 
     def search(self, engine, q, n=20, **opt): return self.call('search-' + engine, q, n, **opt)
     def read(self, ident): return self.call('read', ident)
-    def citing(self, ident, n=25): return self.call('citing', ident, n)
+    def independence(self, left, right): return self.call('independence', left + ' ' + right)
+    def citing(self, ident, n=25, **opt): return self.call('citing', ident, n, **opt)
     def references(self, ident, n=50): return self.call('references', ident, n)
     def related(self, ident, n=25): return self.call('related', ident, n)
 
@@ -423,6 +502,11 @@ def main():
     ap.add_argument('--case', help='date-barrier case id from tests/fixtures/bench_cases.json (tests only: fixes T, forbidden DOIs and titles)')
     ap.add_argument('--gap-id', help='gap identifier recorded in each access attempt')
     ap.add_argument('--run', default='vp'); ap.add_argument('--state', default=None); ap.add_argument('--cap', type=int, default=None)
+    ap.add_argument('--sort', choices=('date', 'cited'), help='article search: newest or most cited first (current ranking only)')
+    ap.add_argument('--before', type=int, help='articles published strictly before YYYY')
+    ap.add_argument('--offset', type=int, help='citing: zero-based index row before date checks')
+    ap.add_argument('--via', choices=('europepmc', 'opencitations'), help='citing: page this index only')
+    ap.add_argument('--table', action='store_true', help='citing: return columns and structured rows')
     ap.add_argument('--since', default=None)
     ap.add_argument('cmd'); ap.add_argument('arg', nargs='*'); ap.add_argument('--n', type=int, default=20)
     ap.add_argument('--language', default=None); ap.add_argument('--repo', default=None, help='search-code: language / owner/repo filters')
@@ -439,7 +523,8 @@ def main():
     a = ap.parse_args()
     try: g = Gateway(a.plugin, T=a.T, case=a.case, run=a.run, state=a.state, cap=a.cap, since=a.since, gap_id=a.gap_id)
     except PluginNotFound as e: print(f'gateway.py: {e}', file=sys.stderr); sys.exit(2)
-    out = g.call(a.cmd, ' '.join(a.arg), a.n, language=a.language, repo=a.repo, path=a.path, ecosystem=a.ecosystem, issue_type=a.issue_type, issue_state=a.issue_state, use=a.use, court=a.court, date_from=a.date_from, date_to=a.date_to, chamber=a.chamber, fund=a.fund, generated=a.generated)
+    out = g.call(a.cmd, ' '.join(a.arg), a.n, language=a.language, repo=a.repo, path=a.path, ecosystem=a.ecosystem, issue_type=a.issue_type, issue_state=a.issue_state, use=a.use, court=a.court, date_from=a.date_from, date_to=a.date_to, chamber=a.chamber, fund=a.fund, generated=a.generated,
+                 sort=a.sort, before=a.before, offset=a.offset, table=a.table, via=a.via)
     print(json.dumps(served_view(out, a.cmd, a.lines), ensure_ascii=False))
 
 

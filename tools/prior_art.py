@@ -129,6 +129,7 @@ def decide(d):
                         'elements': [{'element': e, 'status': m[e][0] if e in m else 'not claimed', 'claim': m[e][1].get('id') if e in m else None,
                                       'text': _short(m[e][1].get('text'), CFG['claim_chars']) if e in m else None,
                                       'discrepancy': _short((m[e][2] or {}).get('discrepancy'), CFG['claim_chars']) if e in m else None,
+                                      'fragments': (m[e][2].get('fragments') or []) if e in m else [],
                                       'fragment': _short(((m[e][2] or {}).get('fragments') or [None])[0], CFG['claim_chars']) if e in m else None} for e in elements]})
     data['closest'] = closest
     counts = {}
@@ -194,7 +195,10 @@ def render(data):
         L.append(f'{n}. {c["ref"]} {_short(c.get("title") or "", CFG["claim_chars"])}' + (f' ({c["year"]})' if c.get('year') else '') + (f', `{c["id"]}`' if c.get('id') else '')
                  + f': discloses {sum(x["status"] == "FOUND" for x in c["elements"])} of {len(c["elements"])} elements.')
         for x in c['elements']:
-            if x['status'] == 'FOUND': L.append(f'   - {x["element"]} FOUND ({x["claim"]}): "{x["fragment"] or x["text"]}"')
+            if x['status'] != 'FOUND': continue
+            passages = ['"{}"'.format(' '.join(f.split())) for f in x['fragments'] if isinstance(f, str) and f.strip()]
+            evidence = ' … '.join(passages) or 'No verified passage available.'
+            L.append(f'   - {x["element"]} FOUND ({x["claim"]}): {evidence}')
     L += ['', '## What differs', '']
     if data['novel_elements']:
         text_of = {x['id']: x['text'] for x in reversed(data['elements'])}   # first element of each id, as next() did

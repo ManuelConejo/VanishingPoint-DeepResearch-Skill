@@ -106,7 +106,7 @@ def journal(d):
 
 def _kind(e):
     c = str(e.get('call') or '')
-    if c == 'read': return 'read'
+    if c in ('read', 'independence'): return 'read'
     if c in CHAIN: return 'chain'
     if c == 'sources': return 'none'
     return 'search'
@@ -267,7 +267,7 @@ def build(d):
                 else: none_id += 1
         reads = {}
         for e in J:
-            if _kind(e) != 'read': continue
+            if e.get('call') != 'read': continue
             i = norm_id(e.get('query'))
             if not i: continue
             ok = not e.get('error') and any(x for x in (e.get('ids') or []))
@@ -315,7 +315,7 @@ def build(d):
 def _assessed_ids(J):
     reads = {}
     for e in J:
-        if _kind(e) != 'read': continue
+        if e.get('call') != 'read': continue
         i = norm_id(e.get('query'))
         if i: reads[i] = reads.get(i, False) or (not e.get('error') and any(x for x in (e.get('ids') or [])))
     return [i for i, ok in reads.items() if ok]
@@ -325,7 +325,7 @@ def _known_ids(J):
     for e in J:
         for i in e.get('ids') or []:
             if i: yield norm_id(i)
-        if _kind(e) == 'read' and e.get('query'): yield norm_id(e.get('query'))
+        if e.get('call') == 'read' and e.get('query'): yield norm_id(e.get('query'))
 
 
 def _n(x): return NR if x is None else str(x)
@@ -398,7 +398,7 @@ def prisma_s(d):
     J = journal(d); data = build(d)
     srch = [e for e in J if _kind(e) == 'search']
     chain = [e for e in J if _kind(e) == 'chain']
-    reads = [e for e in J if _kind(e) == 'read']
+    reads = [e for e in J if e.get('call') == 'read']
     out = {}
 
     def put(n, status, *lines): out[n] = (status, [l for l in lines if l])

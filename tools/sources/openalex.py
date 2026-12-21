@@ -4,6 +4,8 @@ served as arxiv:<id> (oa_item).
 Optional OPENALEX_KEY (api_key=, own budget instead of the per-IP one)."""
 import re
 import urllib.error, urllib.parse, urllib.request
+from sources._articles import publication_end, published
+from sources._authors import byline
 from sources._common import ARXIV_DOI, CFG, arxiv_id, arxiv_month, extra_ok, jget, live_key
 from sources.crossref import crossref_deposit, search_crossref
 import code_sources as sc
@@ -15,19 +17,23 @@ def oa_item(w, B):
     deposit to recheck: it is served as arxiv:<id>, dated by its OpenAlex publication date AND the month of v1 encoded in the identifier
     (the rule of dblp CoRR records); forbidden as DOI, arxiv:<id> or bare id. Any other work: publication date < T, Crossref recheck after."""
     doi = (w.get('doi') or '').replace('https://doi.org/', '') or None
+    authors = [byline(a.get('display_name') or entry.get('raw_author_name'), orcid=a.get('orcid'),
+                      affiliation=entry.get('raw_affiliation_strings') or [i.get('display_name') for i in entry.get('institutions') or []])
+               for entry in w.get('authorships') or [] for a in [entry.get('author') or {}]
+               if a.get('display_name') or entry.get('raw_author_name')]
     ax = arxiv_id(doi) if doi else arxiv_id((w.get('primary_location') or {}).get('landing_page_url'))
     if ax:
         # forbidden also as a venue DOI OpenAlex lists among the work's locations (journal or proceedings version of the preprint); the venue
         # DOI that arXiv itself records (<arxiv:doi>) is checked after, in one batch per page (crossref_deposit -> sources.arxiv.arxiv_recheck)
         if not extra_ok(B, [doi, ARXIV_DOI + ax, 'arxiv:' + ax, ax] + location_dois(w), [w.get('publication_date'), arxiv_month(ax)], [w.get('title')]): return None
         return {'id': f'arxiv:{ax}', 'arxiv': ax, 'title': w.get('title'), 'year': w.get('publication_year'),
-                'journal': ((w.get('primary_location') or {}).get('source') or {}).get('display_name'), 'type': w.get('type')}
+                'journal': ((w.get('primary_location') or {}).get('source') or {}).get('display_name'), 'type': w.get('type'), 'authors': authors}
     if not B.ok(doi, w.get('publication_date'), title=w.get('title')): return None
     return {'id': f'doi:{doi}' if doi else w['id'].rsplit('/', 1)[-1], 'title': w.get('title'), 'year': w.get('publication_year'),
-            'journal': ((w.get('primary_location') or {}).get('source') or {}).get('display_name'), 'type': w.get('type')}
+            'journal': ((w.get('primary_location') or {}).get('source') or {}).get('display_name'), 'type': w.get('type'), 'authors': authors}
 
 
-OASEL = 'id,doi,title,publication_date,publication_year,primary_location,locations,type'
+OASEL = 'id,doi,title,publication_date,publication_year,primary_location,locations,type,authorships'
 
 
 def location_dois(w):
@@ -41,27 +47,29 @@ def oa_key():
     return '&api_key=' + urllib.parse.quote(k) if k else ''
 
 
-def search_openalex(q, n, B, filt=''):
-    try: return _search_openalex(q, n, B, filt)
+def search_openalex(q, n, B, filt='', sort=None, before=None):
+    try: return _search_openalex(q, n, B, filt, sort, before)
     except Exception as e:
         if filt or not q: raise
-        out, tot = search_crossref(q, n, B)
+        out, tot = search_crossref(q, n, B, sort, before)
         return out, f'OpenAlex unavailable ({str(e)[:40]}): Crossref fallback, total {tot}'
 
 
-def _search_openalex(q, n, B, filt=''):
+def _search_openalex(q, n, B, filt='', sort=None, before=None):
     """Pages until n works pass the local barrier (date, forbidden DOI/title, Crossref deposit recheck) or OpenAlex is exhausted,
     at most oversample.openalex_extra_pages pages beyond the first (config.json): the barrier filters after paging, so one page of n
     usually yields fewer than n."""
+    end = publication_end(B, before, sort)
+    order = {'date': '&sort=publication_date:desc', 'cited': '&sort=cited_by_count:desc'}.get(sort, '')
     since = f',from_publication_date:{B.start}' if B.since else ''
-    base = (f'https://api.openalex.org/works?per_page={n}&select={OASEL}&filter=to_publication_date:{B.eve}{since}{filt}'
+    base = (f'https://api.openalex.org/works?per_page={n}&select={OASEL}&filter=to_publication_date:{end}{since}{filt}{order}'
             + ('&search=' + urllib.parse.quote(q) if q else '') + oa_key())
     out, seen, total = [], set(), None
     for page in range(1, 2 + max(0, int(CFG['oversample']['openalex_extra_pages']))):
         r = jget(base + (f'&page={page}' if page > 1 else ''))   # page 1 keeps the v0.6.0 URL (cache and fixtures unchanged)
         total = r.get('meta', {}).get('count') if total is None else total
         works = r.get('results', [])
-        for x in crossref_deposit([x for x in (oa_item(w, B) for w in works) if x], B):
+        for x in published(crossref_deposit([x for x in (oa_item(w, B) for w in works) if x], B), before, sort):
             if x['id'] not in seen: seen.add(x['id']); out.append(x)
         if len(out) >= n or len(works) < n or (total is not None and page * n >= total): break
     return out[:n], total
@@ -91,9 +99,9 @@ def check_key(state):
 
 SOURCE = {
     'name': 'openalex', 'order': 10,
-    'engines': {'openalex': search_openalex},
+    'engines': {'openalex': {'search': search_openalex, 'options': ('sort', 'before')}},
     'plugins': ('biology', 'cs-ai', 'finance', 'law'), 'access': 'api',
-    'hosts': {'api.openalex.org': {'interval': 0.2, 'stop': (429,)}},
+    'hosts': {'api.openalex.org': {'interval': 0.2, 'retry_429': True}},
     'terms': 'OpenAlex API, data CC0; key optional',
     'barrier': 'provider side: to_publication_date = eve of T (from_publication_date with since); local: publication date < T, then every DOI '
                'rechecked on Crossref (deposit AND publication < T; no Crossref DOI -> refused), except an arXiv work (DOI 10.48550/arXiv.<id> or '

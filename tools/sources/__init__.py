@@ -16,7 +16,7 @@ Declaration (keys of SOURCE; `_TEMPLATE.py` is the commented reference):
   serves (plugin source names served by this source's code engine), enabled_by (plugin source names whose declaration also enables this
   source's code engine, e.g. github -> github-repo), ids [{prefix, field, form, law_form, export, export_rank, read,
   card, code_engine}], match, read, citing / references / related (callable or "not served" message; absent = default source),
-  default, plugins, access, terms, barrier, as_of, hosts {host: {interval, stop, timeout}}, key (None or key spec), wired.
+  default, plugins, access, terms, barrier, as_of, hosts {host: {interval, stop, timeout, retry_429}}, key (None or key spec), wired.
 """
 import importlib, importlib.util, os, pathlib, re, sys
 
@@ -188,6 +188,7 @@ def apply_hosts(common):
                 who[(h, k)] = (s['name'], x)
             if 'interval' in v: common.INTERVAL[h] = v['interval']
             if 'stop' in v: common.STOP[h] = tuple(v['stop'])
+            if v.get('retry_429'): common.RETRY_429.add(h)
             if 'timeout' in v: common.TIMEOUT[h] = v['timeout']
         k = s.get('key')
         if not k: continue

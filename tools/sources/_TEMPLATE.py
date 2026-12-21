@@ -65,6 +65,8 @@ SOURCE = {
     'access': 'api',                   # ACCESS-POLICY.md level: api | page | browser (tos_forbidden / technical_block are never wired)
     'hosts': {'api.example.org': {'interval': 1.0, 'stop': (403, 429)}},   # every host called: seconds between calls, codes that stop at
                                        #   once (no retry), optional 'timeout' (s). Level 2 `page` sources: interval >= 2.0, stop on 403/429
+                                       #   APIs may set 'retry_429': True and omit 429 from 'stop' for one retry after 2–10 s.
+                                       #   No retry under a shared root or when the requested delay exceeds 10 s.
     'terms': 'Example API terms of use, keyless; records under CC0',       # licence / terms, as published by the provider
     'barrier': 'provider side: until = eve of T; local: publication AND indexing dates < T; DOIs rechecked on Crossref',
     # 'as_of': 'now: ...'              # data that exist only as current values: say so here AND mark every record as_of "now"

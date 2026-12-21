@@ -5,6 +5,7 @@ The host tables (INTERVAL, STOP, TIMEOUT, KEY_INTERVAL, KEY_REJECTED) are filled
 SOURCE['key'] (sources/__init__.py: apply_hosts). Sources import what they use: `from sources._common import fetch, jget, Barrier`.
 gateway.fetch = X / gateway.STATE = X (tests, tools) rebinds the same name here and in every source module (sources.rebind)."""
 import calendar
+import contextvars
 import datetime as dt
 import fcntl
 import hashlib
@@ -50,6 +51,8 @@ UA = _ua()
 INTERVAL = {}       # host -> seconds between two calls (SOURCE['hosts'][host]['interval']; default 0.3)
 TIMEOUT = {}        # host -> seconds (SOURCE['hosts'][host]['timeout']; default 40)
 STOP = {}           # host -> HTTP codes (or 'timeout') that stop at once, no retry (SOURCE['hosts'][host]['stop']); level-2 `page` hosts: 403/429
+RETRY_429 = set()
+rate_limits = contextvars.ContextVar('rate_limits', default=None)
 KEY_INTERVAL = {}   # host -> (variable, seconds) when that key is live (SOURCE['key']['interval_with_key'])
 
 
@@ -78,15 +81,31 @@ def interval(host):
     return INTERVAL.get(host, 0.3)
 
 
+search_deadline = contextvars.ContextVar('search_deadline', default=None)
+
+
+def _remaining():
+    end = search_deadline.get()
+    if end is None: return None
+    left = end - time.monotonic()
+    if left <= 0: raise TimeoutError('search deadline')
+    return left
+
+
 def _get_bounded(req, timeout):
     """One request under config.json http_limits (Codex review 2026-10-31, item 9): fetch_total_timeout_s for the whole call (headers and body,
     sc.with_deadline), the body read in chunks up to fetch_max_bytes + 1 bytes (sc.read_bounded). A request carrying a key placeholder
     (key broker mode) goes through the broker: same answer or HTTPError, never a redirect followed."""
-    total = float(sc.HL['fetch_total_timeout_s']); deadline = time.monotonic() + total
+    total = float(sc.HL['fetch_total_timeout_s'])
+    if search_deadline.get() is not None:
+        total = min(total, _remaining())
+        timeout = min(timeout, total)
+    deadline = time.monotonic() + total
     brokered = kb.needs(req.full_url, dict(req.header_items()))
 
     def go():
         with sc.shared_access(STATE, urllib.parse.urlsplit(req.full_url).hostname, 'gateway-source', req.get_header('User-agent'), interval(urllib.parse.urlsplit(req.full_url).hostname), gap_id=GAP_ID) as event:
+            if time.monotonic() >= deadline: raise TimeoutError('request deadline')
             with kb.open_request(req) if brokered else urllib.request.urlopen(req, timeout=timeout) as r:
                 if event is not None: event['status'] = getattr(r, 'status', 200)
                 data = sc.read_bounded(r, int(sc.HL['fetch_max_bytes']), deadline)
@@ -108,7 +127,9 @@ def fetch(url, headers=None):
         return cache.read_bytes()
     STATE.mkdir(parents=True, exist_ok=True)
     lock = STATE / f'rate-{host}.lock'
+    retried_429 = False
     for attempt in range(5):
+        _remaining()
         with open(lock, 'a+') as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             f.seek(0); last = float(f.read() or 0)
@@ -129,7 +150,20 @@ def fetch(url, headers=None):
                 cache = STATE / 'cache' / hashlib.sha256((url + (json.dumps(headers, sort_keys=True) if headers else '')).encode()).hexdigest()
                 if cache.exists(): return cache.read_bytes()
                 continue
+            if code == 429 and host in RETRY_429 and code not in STOP.get(host, ()):
+                reset = sc.reset_epoch(e.headers or {})
+                delay = max(2, reset - int(time.time())) if reset else 2
+                if not retried_429 and attempt < 4 and delay <= 10 and sc.shared_root(STATE) is None:
+                    retried_429 = True
+                    time.sleep(delay)
+                    continue
+                reason = 'retry failed' if retried_429 else 'retry unavailable'
+                message = f'rate_limited: HTTP 429 on {host} ({reason}, retry later)'
+                if rate_limits.get() is not None: rate_limits.get().append(message)
+                raise ProviderError(message) from None
             if sc.shared_root(STATE) is not None or attempt == 4 or code in STOP.get(host, ()): raise
+            if search_deadline.get() is not None and (code == 'timeout' or _remaining() <= 2 + 3 * attempt):
+                raise
             time.sleep(2 + 3 * attempt)
             continue
         if len(data) > int(sc.HL['fetch_max_bytes']):
@@ -139,7 +173,12 @@ def fetch(url, headers=None):
         return data
 
 
-def jget(url): return json.loads(fetch(url))
+def jget(url):
+    left = _remaining()
+    if left is None: return json.loads(fetch(url))
+    # Include lock waits and all retries in the same search budget.
+    context = contextvars.copy_context()
+    return sc.with_deadline(lambda: json.loads(context.run(fetch, url)), left)
 
 
 def date_upper(s):
@@ -252,6 +291,14 @@ class ProviderError(RuntimeError):
     """Typed provider failure (e.g. Cellar HTTP 500 "VECSL internal error"): never read as an empty result."""
 
 
+class PartialSearchTimeout(ProviderError):
+    """Keep already checked hits when a later request times out."""
+    def __init__(self, results, total, message):
+        super().__init__(message)
+        self.results = results
+        self.total = total
+
+
 def law_ok(B, ids, dates, titles=()):
     """Barrier for law records: forbidden identifiers (DOI, CELEX, ECLI, NNT, HAL id; same list as the DOIs) and titles,
     then every date (act, decision, defence, deposit) < T through B.ok; no usable date -> refused (strict)."""
@@ -316,7 +363,47 @@ def window(B, date_from=None, date_to=None):
     return ((lo, hi), None) if lo <= hi else (None, f'empty window ({lo} > {hi}; the end is at most the eve of T)')
 
 
-def plain(s): return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', str(s or ''))).split())
+# Match tags with a name and optional attributes, never a comparison up to
+# the next closing bracket. Decode entities only after removing markup.
+_END = {'comment': '-->', 'doctype': '>', 'cdata': ']]>'}
+_TAG = re.compile(
+    r'(?P<comment><!--)|(?P<doctype><!(?i:DOCTYPE)\b)|(?P<cdata><!\[CDATA\[)|<\?[^<>]*\?>|'
+    r"""</?[A-Za-z][\w:.-]*(?:\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:"[^"<>]*"|'[^'<>]*'|[^\s<>'"]+))?)*\s*/?>""",
+    re.DOTALL)
+
+
+def plain(s):
+    text = str(s or '')
+    parts = []
+    start = pos = 0
+    missing = set()
+    # Ordinary tags and processing instructions cannot cross another '<'.
+    # For each other kind, scan past its terminator or remember EOF once.
+    while True:
+        match = _TAG.search(text, pos)
+        if not match:
+            break
+        pos = match.end()
+        kind = match.lastgroup
+        if kind:
+            if kind in missing:
+                continue
+            end = text.find(_END[kind], pos)
+            if end < 0:
+                missing.add(kind)
+                continue
+            pos = end + len(_END[kind])
+        parts.append(text[start:match.start()])
+        start = pos
+    parts.append(text[start:])
+    return ' '.join(html.unescape(' '.join(parts)).split())
+
+
+def abstract_text(value):
+    text = plain(value)
+    if not text:
+        return '(no abstract available)'
+    return text if len(text) <= 6000 else text[:5985] + '... [truncated]'
 
 
 def head_tail(t, z, what='operative part'):

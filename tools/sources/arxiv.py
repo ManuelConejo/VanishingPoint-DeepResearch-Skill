@@ -3,6 +3,7 @@
 import xml.etree.ElementTree as ET
 import re
 import urllib.error, urllib.parse, urllib.request
+from sources._authors import byline
 from sources._common import fetch
 from sources._common import ARXIV_DOI, ARXIV_FORM, CFG, extra_ok, preprint_unless_venue, title_sim, tokens
 
@@ -21,6 +22,8 @@ def arxiv_item(e, B, with_abstract=False):
     # forbidden as its venue DOI, its arXiv DOI (10.48550/arXiv.<id>), arxiv:<id> or the bare id
     if not extra_ok(B, [doi, ARXIV_DOI + base, 'arxiv:' + base, base], [pub, upd or pub], [title]): return None
     it = {'id': f'arxiv:{base}', 'arxiv': base, 'doi': doi, 'title': title, 'year': pub[:4], 'journal': 'arXiv',
+          'authors': [byline(a.findtext('a:name', namespaces=NS), affiliation=[i.text for i in a.findall('x:affiliation', NS)])
+                      for a in e.findall('a:author', NS)],
           'first_author': e.findtext('a:author/a:name', default='', namespaces=NS), 'date_published': pub[:10],
           'date_version': (e.findtext('a:updated', default='', namespaces=NS))[:10]}
     if with_abstract: it['abstract'] = ' '.join((e.findtext('a:summary', default='', namespaces=NS)).split())[:6000]

@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""bioRxiv and medRxiv (api.biorxiv.org, keyless): search-biorxiv / search-medrxiv (Europe PMC words, each hit dated on
-api.biorxiv.org), read biorxiv:<DOI> | medrxiv:<DOI> (also doi:<openRxiv preprint DOI> or the bare DOI): latest version posted before T."""
+"""search-biorxiv covers all Europe PMC preprints. search-medrxiv limits the search to medRxiv.
+For openRxiv, api.biorxiv.org dates each version without a key. Read biorxiv:<DOI>, medrxiv:<DOI>
+or an openRxiv DOI (bare or prefixed with doi:) for the latest version posted before T."""
 import re
+import time
 import urllib.error, urllib.parse, urllib.request
-from sources._common import ProviderError, _before, extra_ok, jget
+from sources._common import abstract_text, PartialSearchTimeout, ProviderError, _before, extra_ok, jget, search_deadline
 from sources.crossref import crossref_batch
-from sources.europepmc import EPMC
+from sources._authors import byline
+from sources.europepmc import epmc_authors, EPMC, _results
 from sources.doi import citing_doi, references_doi, related_work
 from sources.openalex import oa_work
 
@@ -37,11 +40,15 @@ def rxiv_item(server, doi, rows, B, epmc=None, with_abstract=False):
     if not seen: B.excluded += 1; return None
     cur = seen[-1]; ver = str(cur.get('version') or '')
     it = {'id': 'doi:' + doi, 'doi': doi, 'server': RXIV_SERVER[server], 'title': cur.get('title'), 'year': first['date'][:4], 'date': first['date'][:10],
+          'authors': [byline(s) for s in (cur.get('authors') or '').split(';') if s.strip()] or epmc_authors(epmc or {}),
           'date_version': (cur.get('date') or '')[:10], 'version': ver, 'journal': RXIV_SERVER[server], 'first_author': (cur.get('authors') or '').split(';')[0].strip() or None,
           'category': cur.get('category'), 'license': cur.get('license'), 'type': 'preprint', 'peer_review': 'not peer reviewed (preprint)',
           'later_versions_masked': len(seen) < len(rows), 'published_doi': None, '_pub': pub,
           'url': f'https://www.{server}.org/content/{doi}v{ver}'}
-    if with_abstract: it['abstract'] = ' '.join(str(cur.get('abstract') or '(no abstract available)').split())[:6000]
+    if with_abstract:
+        # The API flattens list markup into adjacent tokens, even inside words.
+        text = re.sub(r'[OC]_(?:LIST|LI|UL|OL)', ' ', cur.get('abstract') or '')
+        it['abstract'] = abstract_text(text)
     return it
 
 
@@ -50,36 +57,100 @@ def rxiv_published(items, B):
     nothing is said about it (a publication on/after T is post-T knowledge). Not counted as an exclusion: the preprint itself stays."""
     pubs = [x['_pub'] for x in items if x.get('_pub')]; k = B.excluded
     try: ok = {c['id'][4:].lower(): c for c in crossref_batch(pubs, B)} if pubs else {}
-    except Exception: ok = {}                                            # Crossref unreachable: link not attested -> not shown
-    B.excluded = k
+    except Exception as exc:
+        if search_deadline.get() is not None and _timed_out(exc): raise
+        ok = {}  # Crossref unreachable: link not attested -> not shown
+    finally:
+        B.excluded = k
     for x in items:
         c = ok.get((x.pop('_pub', None) or '').lower())
         if c: x.update(published_doi=c['id'][4:], published_journal=c.get('journal'), published_year=c.get('year'))
     return items
 
 
+SEARCH_SECONDS = 30
+
+
+def _timed_out(exc):
+    return isinstance(exc, TimeoutError) or isinstance(getattr(exc, 'reason', None), TimeoutError)
+
+
 def search_rxiv(server, q, n, B):
-    qq = f'({q}) AND SRC:PPR AND PUBLISHER:"{RXIV_SERVER[server]}" AND FIRST_PDATE:[{B.start} TO {B.eve}] AND FIRST_IDATE:[{B.start} TO {B.eve}]'
+    token = search_deadline.set(time.monotonic() + SEARCH_SECONDS)
+    try:
+        return _search_rxiv(server, q, n, B)
+    except PartialSearchTimeout:
+        raise
+    except Exception as exc:
+        failure = exc.__cause__ or exc
+        code = getattr(failure, 'code', None)
+        if _timed_out(failure):
+            status = 'timeout outage'
+        elif code in (401, 402, 403, 429, 451):
+            status = 'access barrier'
+        elif code and 400 <= code < 500:
+            status = 'request refused'
+        else:
+            status = 'outage or unusable response'
+        raise ProviderError(f'provider_error: preprint search {status} ({exc}), not an empty result') from exc
+    finally:
+        search_deadline.reset(token)
+
+
+def _search_rxiv(server, q, n, B):
+    scope = f' AND PUBLISHER:"{RXIV_SERVER[server]}"' if server else ''
+    qq = f'({q}) AND SRC:PPR{scope} AND FIRST_PDATE:[{B.start} TO {B.eve}] AND FIRST_IDATE:[{B.start} TO {B.eve}]'
     r = jget(EPMC + 'search?format=json&resultType=lite&pageSize=' + str(n) + '&query=' + urllib.parse.quote(qq))
     out, seen, undated, down = [], set(), 0, None
-    for h in r.get('resultList', {}).get('result', []):
-        doi = re.sub(r'v\d+$', '', (h.get('doi') or '').strip().lower())
-        if doi in seen: continue
-        seen.add(doi)
-        if not re.fullmatch(RXIV_DOI, doi): B.excluded += 1; continue  # no openRxiv DOI: cannot be dated on the server -> refused
-        if down: undated += 1; continue
-        try: rows = rxiv_versions(server, doi)
-        except Exception as e: down = str(e)[:80]; undated += 1; continue   # first failure stops the host for this call (no retry storm)
-        x = rxiv_item(server, doi, rows, B, epmc=h)
-        if x: out.append(x)
-        elif not rows: B.excluded += 1
-    if down and not out: raise ProviderError(f'provider_error: api.biorxiv.org unavailable ({down}); {undated} hits not datable (not an empty result)')
-    return rxiv_published(out, B), (r.get('hitCount') if not undated else f"{r.get('hitCount')} in Europe PMC; {undated} hits not datable (api.biorxiv.org: {down})")
+    hits = _results(r, strict=True)
+    # Allow for paced version lookups (1 request/s) and transport latency.
+    search_deadline.set(search_deadline.get() + 2 * min(n, len(hits)))
+    for h in hits:
+        publisher = (h.get('bookOrReportDetails') or {}).get('publisher') or h.get('publisher')
+        doi = (h.get('doi') or '').strip().lower()
+        base = re.sub(r'v\d+$', '', doi)
+        withdrawn = 'preprint-withdrawal' in str(h.get('pubType') or '').lower()
+        if h.get('versionDate') and not _before(h['versionDate'], B): B.excluded += 1; continue
+        if re.fullmatch(RXIV_DOI, base):
+            if base in seen: continue
+            seen.add(base)
+            if down: undated += 1; continue
+            name = server or str(publisher or '').lower()
+            try: name, rows = rxiv_lookup(name if name in RXIV_SERVER else None, base)
+            except Exception as e: down = e; undated += 1; continue
+            if not rows: B.excluded += 1; continue
+            x = rxiv_item(name, base, rows, B, epmc=h)
+            if not x: continue
+        else:
+            ident = 'doi:' + doi if doi else h.get('id')
+            if not ident or server: B.excluded += 1; continue
+            if ident in seen: continue
+            seen.add(ident)
+            date = h.get('firstPublicationDate')
+            dates = [date, h.get('firstIndexDate')]
+            if not extra_ok(B, [ident, doi, h.get('id')], dates, [h.get('title')]): continue
+            x = dict(id=ident, doi=doi or None, title=h.get('title'), date=date, year=date[:4],
+                     authors=epmc_authors(h), server=publisher, journal=publisher, first_author=(h.get('authorString') or '').split(',')[0],
+                     type='preprint', peer_review='not peer reviewed (preprint)')
+        if withdrawn: x.update(type='Preprint-withdrawal', withdrawn=True)
+        out.append(x)
+    if down and not _timed_out(down):
+        raise ProviderError(f'api.biorxiv.org unavailable ({down}), {undated} hits not datable') from down
+    if not down:
+        try:
+            return rxiv_published(out, B), r.get('hitCount')
+        except Exception as exc:
+            if not _timed_out(exc): raise
+            down = exc
+    if not out: raise down
+    for item in out: item.pop('_pub', None)
+    detail = f'{undated} hits not datable' if undated else 'publication links unavailable'
+    raise PartialSearchTimeout(out, r.get('hitCount'), f'Preprint search timeout: {detail}') from down
 
 
 def search_biorxiv(q, n, B):
-    """bioRxiv preprints: Europe PMC words (SRC:PPR, PUBLISHER bioRxiv, v1 posted and indexed <= eve of T), each hit dated on api.biorxiv.org."""
-    return search_rxiv('biorxiv', q, n, B)
+    """All Europe PMC preprints, retaining openRxiv version checks."""
+    return search_rxiv(None, q, n, B)
 
 
 def search_medrxiv(q, n, B):
@@ -151,6 +222,6 @@ SOURCE = {
     'plugins': ('biology',), 'access': 'api',
     'hosts': {'api.biorxiv.org': {'interval': 1.0, 'stop': (403, 429)}},       # no published limit: 1 req/s, stop on 403/429
     'terms': 'api.biorxiv.org (openRxiv), keyless; bioRxiv FAQ: free and unrestricted access, including machine analysis; www.biorxiv.org never called',
-    'barrier': 'provider side (Europe PMC): FIRST_PDATE and FIRST_IDATE <= eve of T; local: v1 posted < T, metadata and abstract of the latest '
-               'version posted < T; the published version only when dated < T',
+    'barrier': 'provider side (Europe PMC): FIRST_PDATE and FIRST_IDATE <= eve of T; local: publication and indexing < T, openRxiv v1 posted < T, metadata and abstract of the latest '
+               'version posted < T; published link only when Crossref dates deposit and publication < T',
 }
